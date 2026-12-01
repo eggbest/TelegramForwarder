@@ -1,0 +1,311 @@
+export interface AuthStatus {
+  initialized: boolean
+  authenticated: boolean
+  username: string | null
+  version: string
+}
+
+export interface ChatItem {
+  id: number
+  telegram_chat_id: string
+  name: string
+  source_rule_count?: number
+  target_rule_count?: number
+}
+
+export interface KeywordItem {
+  id: number
+  keyword: string
+  is_regex: boolean
+  is_blacklist: boolean
+}
+
+export interface ReplaceRuleItem {
+  id: number
+  pattern: string
+  content: string
+}
+
+export interface MediaTypesConfig {
+  photo: boolean
+  document: boolean
+  video: boolean
+  audio: boolean
+  voice: boolean
+}
+
+export interface MediaExtensionItem {
+  id: number
+  extension: string
+}
+
+export interface PushConfigItem {
+  id: number
+  enable_push_channel: boolean
+  push_channel: string
+  media_send_mode: 'Single' | 'Multiple' | string
+}
+
+export interface RuleSyncItem {
+  id: number
+  sync_rule_id: number
+}
+
+export interface RSSConfigData {
+  enable_rss: boolean
+  rule_title: string
+  rule_description: string
+  language: string
+  max_items: number
+  is_auto_title: boolean
+  is_auto_content: boolean
+  is_ai_extract: boolean
+  ai_extract_prompt: string
+  is_auto_markdown_to_html: boolean
+  enable_custom_title_pattern: boolean
+  enable_custom_content_pattern: boolean
+}
+
+export interface RuleSummary {
+  id: number
+  enable_rule: boolean
+  source_chat_id: number
+  target_chat_id: number
+  source_chat: ChatItem | null
+  target_chat: ChatItem | null
+  forward_mode: string
+  handle_mode: string
+  use_bot: boolean
+  message_mode: string
+  is_replace: boolean
+  is_ai: boolean
+  ai_model: string | null
+  is_summary: boolean
+  enable_ai_filter: boolean
+  ai_filter_mode: string
+  enable_dedup: boolean
+  dedup_window_minutes: number
+  enable_push: boolean
+  enable_delay: boolean
+  delay_seconds: number
+  only_rss: boolean
+  enable_sync: boolean
+  enable_media_type_filter: boolean
+  enable_media_size_filter: boolean
+  enable_extension_filter: boolean
+  rss_enabled: boolean
+  counts: {
+    keywords: number
+    blacklist_keywords: number
+    whitelist_keywords: number
+    replace_rules: number
+    push_configs: number
+    rule_syncs: number
+    media_extensions: number
+  }
+}
+
+export interface RuleDetail extends RuleSummary {
+  is_preview: string
+  is_original_link: boolean
+  is_ufb: boolean
+  ufb_domain: string
+  ufb_item: string
+  is_delete_original: boolean
+  is_original_sender: boolean
+  userinfo_template: string
+  time_template: string
+  original_link_template: string
+  is_original_time: boolean
+  add_mode: string
+  is_filter_user_info: boolean
+  enable_comment_button: boolean
+  max_media_size: number
+  is_send_over_media_size_message: boolean
+  extension_filter_mode: string
+  enable_reverse_blacklist: boolean
+  enable_reverse_whitelist: boolean
+  media_allow_text: boolean
+  enable_only_push: boolean
+  ai_prompt: string
+  enable_ai_upload_image: boolean
+  summary_time: string
+  summary_prompt: string
+  is_keyword_after_ai: boolean
+  is_top_summary: boolean
+  // AI Moderation & Dedup
+  ai_filter_model: string
+  ai_filter_categories: string[]
+  ai_filter_prompt: string
+  ai_filter_threshold: number
+  ai_filter_on_error: string
+  keywords: KeywordItem[]
+  replace_rules: ReplaceRuleItem[]
+  media_types: MediaTypesConfig
+  media_extensions: MediaExtensionItem[]
+  push_configs: PushConfigItem[]
+  rule_syncs: RuleSyncItem[]
+  rss_config: RSSConfigData
+}
+
+export interface AuditSummary {
+  total: number
+  forwarded: number
+  tagged_ai: number
+  blocked_ai: number
+  blocked_keyword: number
+  blocked_media: number
+  blocked_dedup: number
+  pending_review: number
+  approved: number
+  rejected: number
+  error: number
+}
+
+export interface AuditLogItem {
+  id: number
+  rule_id: number | null
+  source_chat_name: string
+  target_chat_name: string
+  created_at: string
+  status: string
+  filter_stage: string
+  original_text: string
+  processed_text: string
+  ai_score: number | null
+  ai_category: string
+  ai_reason: string
+  error_message: string
+}
+
+export interface SessionFileStatus {
+  exists: boolean
+  size_bytes: number
+  updated_at: string | null
+}
+
+export interface AIProviderStatus {
+  name: string
+  env_key: string
+  configured: boolean
+  custom_base: boolean
+}
+
+export interface OverviewData {
+  version: string
+  stats: {
+    total_rules: number
+    enabled_rules: number
+    disabled_rules: number
+    total_chats: number
+    total_keywords: number
+    total_replaces: number
+    ai_rules: number
+    ai_filter_rules: number
+    dedup_rules: number
+    push_rules: number
+    rss_rules: number
+    db_size_bytes: number
+  }
+  audit: AuditSummary
+  sessions: {
+    user_session: SessionFileStatus
+    bot_session: SessionFileStatus
+  }
+  ai_providers: AIProviderStatus[]
+  recent_rules: RuleSummary[]
+}
+
+export interface EnumOption {
+  value: string
+  label: string
+  desc?: string
+}
+
+export interface ModerationPreset {
+  id: string
+  name: string
+  categories: string[]
+  threshold: number
+  prompt: string
+}
+
+export interface TextPreset {
+  id: string
+  name: string
+  prompt: string
+}
+
+export interface MetaData {
+  version: string
+  enums: {
+    forward_modes: EnumOption[]
+    preview_modes: EnumOption[]
+    message_modes: EnumOption[]
+    add_modes: EnumOption[]
+    handle_modes: EnumOption[]
+    ai_filter_modes: EnumOption[]
+    ai_filter_categories: EnumOption[]
+  }
+  ai_models: string[]
+  ai_models_by_provider: Record<string, string[]>
+  prompt_presets: {
+    moderation: ModerationPreset[]
+    rewrite: TextPreset[]
+    summary: TextPreset[]
+  }
+  summary_times: string[]
+  delay_times: number[]
+  max_media_sizes: number[]
+  common_media_extensions: string[]
+}
+
+export interface SandboxStep {
+  stage: string
+  passed: boolean
+  detail: string
+  matches: string[]
+}
+
+export interface SandboxResult {
+  rule_id: number
+  will_forward: boolean
+  final_status: string
+  original_text: string
+  output_text: string
+  ai_result: {
+    allow: boolean
+    score: number
+    category: string
+    reason: string
+    model: string
+    triggered: boolean
+    simulated?: boolean
+    fallback_notice?: string
+  } | null
+  steps: SandboxStep[]
+}
+
+export interface AIConfigData {
+  default_model: string
+  default_ai_prompt: string
+  default_summary_prompt: string
+  providers: AIProviderStatus[]
+  models_by_provider: Record<string, string[]>
+  prompt_presets: MetaData['prompt_presets']
+}
+
+export interface SystemStatusData {
+  version: string
+  timezone: string
+  web_enabled: boolean
+  rss_enabled: boolean
+  ufb_enabled: boolean
+  sessions: {
+    user_session: SessionFileStatus
+    bot_session: SessionFileStatus
+  }
+  providers: AIProviderStatus[]
+  db_size_bytes: number
+  log_size_bytes: number
+}

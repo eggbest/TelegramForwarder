@@ -18,10 +18,10 @@ router = APIRouter()
 templates = Jinja2Templates(directory="rss/app/templates")
 db_ops = None
 
-# JWT 配置
-SECRET_KEY = secrets.token_hex(32)
+# JWT 配置 (与 Web 管理面板共享持久化密钥)
+from web.api import SECRET_KEY
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 1440  # 24小时
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7天
 
 def init_db_ops():
     global db_ops
@@ -166,12 +166,12 @@ async def logout():
     response.delete_cookie("access_token")
     return response
 
-@router.get("/", response_class=HTMLResponse)
-async def index(request: Request, user = Depends(get_current_user)):
+@router.get("/rss", response_class=HTMLResponse)
+async def rss_index(request: Request, user = Depends(get_current_user)):
     if not user:
         return RedirectResponse(url="/login", status_code=status.HTTP_302_FOUND)
     
-    # 直接重定向到 RSS 仪表盘
+    # 重定向到 RSS 仪表盘
     return RedirectResponse(url="/rss/dashboard", status_code=status.HTTP_302_FOUND)
 
 @router.post("/rss/change_password")

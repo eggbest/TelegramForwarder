@@ -70,6 +70,17 @@ class ForwardRule(Base):
     summary_prompt = Column(String, nullable=True)  # AI总结的prompt
     is_keyword_after_ai = Column(Boolean, default=False) # AI处理后是否再次执行关键字过滤
     is_top_summary = Column(Boolean, default=True) # 是否顶置总结消息
+    # AI内容审查与智能过滤字段
+    enable_ai_filter = Column(Boolean, default=False)  # 是否启用AI内容审查/过滤
+    ai_filter_model = Column(String, nullable=True)  # AI审查专用模型（留空复用ai_model或默认模型）
+    ai_filter_mode = Column(String(20), default='block')  # block(拦截) / tag(打标放行) / review(待人工审核)
+    ai_filter_categories = Column(String, default='ads,spam,nsfw,scam')  # 启用的审查维度
+    ai_filter_prompt = Column(String, nullable=True)  # 自定义AI审查规则提示词
+    ai_filter_threshold = Column(Integer, default=70)  # 风险拦截阈值 0-100
+    ai_filter_on_error = Column(String(20), default='allow')  # AI调用失败时策略 allow / block
+    # 智能去重字段
+    enable_dedup = Column(Boolean, default=False)  # 是否启用消息去重
+    dedup_window_minutes = Column(Integer, default=60)  # 去重时间窗口（分钟）
     enable_delay = Column(Boolean, default=False)  # 是否启用延迟处理
     delay_seconds = Column(Integer, default=5)  # 延迟处理秒数
     # RSS相关字段
@@ -232,6 +243,24 @@ class User(Base):
     username = Column(String, nullable=False)  
     password = Column(String, nullable=False)  
 
+
+class AuditLog(Base):
+    __tablename__ = 'audit_logs'
+
+    id = Column(Integer, primary_key=True)
+    rule_id = Column(Integer, ForeignKey('forward_rules.id', ondelete='SET NULL'), nullable=True)
+    source_chat_name = Column(String, nullable=True)
+    target_chat_name = Column(String, nullable=True)
+    created_at = Column(String, nullable=False)
+    status = Column(String(32), nullable=False)  # forwarded / blocked_keyword / blocked_media / blocked_ai / blocked_dedup / tagged_ai / pending_review / approved / rejected / error
+    filter_stage = Column(String(64), nullable=True)
+    original_text = Column(String, nullable=True)
+    processed_text = Column(String, nullable=True)
+    ai_score = Column(Integer, nullable=True)
+    ai_category = Column(String(64), nullable=True)
+    ai_reason = Column(String, nullable=True)
+    error_message = Column(String, nullable=True)
+
 def migrate_db(engine):
     """数据库迁移函数，确保新字段的添加"""
     inspector = inspect(engine)
@@ -315,6 +344,10 @@ def migrate_db(engine):
             if 'media_extensions' not in existing_tables:
                 logging.info("创建media_extensions表...")
                 MediaExtensions.__table__.create(engine)
+
+            if 'audit_logs' not in existing_tables:
+                logging.info("创建audit_logs表...")
+                AuditLog.__table__.create(engine)
                 
     except Exception as e:
         logging.error(f'迁移媒体类型数据时出错: {str(e)}')
@@ -365,6 +398,15 @@ def migrate_db(engine):
         'enable_only_push': 'ALTER TABLE forward_rules ADD COLUMN enable_only_push BOOLEAN DEFAULT FALSE',
         'media_allow_text': 'ALTER TABLE forward_rules ADD COLUMN media_allow_text BOOLEAN DEFAULT FALSE',
         'enable_ai_upload_image': 'ALTER TABLE forward_rules ADD COLUMN enable_ai_upload_image BOOLEAN DEFAULT FALSE',
+        'enable_ai_filter': 'ALTER TABLE forward_rules ADD COLUMN enable_ai_filter BOOLEAN DEFAULT FALSE',
+        'ai_filter_model': 'ALTER TABLE forward_rules ADD COLUMN ai_filter_model VARCHAR DEFAULT NULL',
+        'ai_filter_mode': 'ALTER TABLE forward_rules ADD COLUMN ai_filter_mode VARCHAR DEFAULT "block"',
+        'ai_filter_categories': 'ALTER TABLE forward_rules ADD COLUMN ai_filter_categories VARCHAR DEFAULT "ads,spam,nsfw,scam"',
+        'ai_filter_prompt': 'ALTER TABLE forward_rules ADD COLUMN ai_filter_prompt VARCHAR DEFAULT NULL',
+        'ai_filter_threshold': 'ALTER TABLE forward_rules ADD COLUMN ai_filter_threshold INTEGER DEFAULT 70',
+        'ai_filter_on_error': 'ALTER TABLE forward_rules ADD COLUMN ai_filter_on_error VARCHAR DEFAULT "allow"',
+        'enable_dedup': 'ALTER TABLE forward_rules ADD COLUMN enable_dedup BOOLEAN DEFAULT FALSE',
+        'dedup_window_minutes': 'ALTER TABLE forward_rules ADD COLUMN dedup_window_minutes INTEGER DEFAULT 60',
     }
 
     keywords_new_columns = {

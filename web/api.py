@@ -1,0 +1,2047 @@
+import json
+import logging
+import os
+import re
+import secrets
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import jwt
+import pytz
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from enums.enums import AddMode, ForwardMode, HandleMode, MessageMode, PreviewMode
+from filters.ai_moderation_filter import (
+    MODERATION_CATEGORY_LABELS,
+    evaluate_content_with_ai,
+    parse_categories,
+)
+from models.models import (
+    AuditLog,
+    Chat,
+    ForwardRule,
+    Keyword,
+    MediaExtensions,
+    MediaTypes,
+    PushConfig,
+    RSSConfig,
+    ReplaceRule,
+    RuleSync,
+    User,
+    get_session,
+)
+from utils.constants import DEFAULT_AI_MODEL, DEFAULT_AI_PROMPT, DEFAULT_SUMMARY_PROMPT, DEFAULT_TIMEZONE
+from utils.settings import (
+    load_ai_models,
+    load_delay_times,
+    load_max_media_size,
+    load_media_extensions,
+    load_summary_times,
+)
+from version import VERSION
+
+logger = logging.getLogger(__name__)
+
+api_router = APIRouter(prefix="/api/v1", tags=["web-panel"])
+
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days
+
+
+def _load_or_create_secret() -> str:
+    env_secret = os.getenv("WEB_SECRET_KEY", "").strip()
+    if env_secret:
+        return env_secret
+    secret_path = Path("./db/.web_secret")
+    try:
+        secret_path.parent.mkdir(parents=True, exist_ok=True)
+        if secret_path.exists():
+            stored = secret_path.read_text(encoding="utf-8").strip()
+            if len(stored) >= 32:
+                return stored
+        generated = secrets.token_hex(32)
+        secret_path.write_text(generated, encoding="utf-8")
+        try:
+            os.chmod(secret_path, 0o600)
+        except OSError:
+            pass
+        return generated
+    except OSError:
+        return secrets.token_hex(32)
+
+
+SECRET_KEY = _load_or_create_secret()
+
+
+def create_access_token(username: str) -> str:
+    tz = pytz.timezone(DEFAULT_TIMEZONE)
+    expire = datetime.now(tz) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    return jwt.encode({"sub": username, "exp": expire}, SECRET_KEY, algorithm=ALGORITHM)
+
+
+def get_optional_user(request: Request) -> Optional[User]:
+    token = request.cookies.get("access_token")
+    if not token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            token = auth_header[7:].strip()
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        username = payload.get("sub")
+        if not username:
+            return None
+    except jwt.PyJWTError:
+        return None
+
+    session = get_session()
+    try:
+        user = session.query(User).filter(User.username == username).first()
+        if user:
+            session.expunge(user)
+        return user
+    finally:
+        session.close()
+
+
+def require_user(user: Optional[User] = Depends(get_optional_user)) -> User:
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="未登录或会话已过期",
+        )
+    return user
+
+
+# -------------------- Helpers / Serializers --------------------
+
+def _enum_val(v: Any) -> Any:
+    return v.value if hasattr(v, "value") else v
+
+
+def _parse_enum(enum_cls, value: Any):
+    if value is None:
+        return None
+    if isinstance(value, enum_cls):
+        return value
+    s = str(value).strip()
+    for member in enum_cls:
+        if member.value == s or member.name == s or member.value.lower() == s.lower() or member.name.lower() == s.lower():
+            return member
+    raise HTTPException(status_code=400, detail=f"无效的枚举值: {value} (允许: {[m.value for m in enum_cls]})")
+
+
+def serialize_chat(chat: Chat) -> Dict[str, Any]:
+    return {
+        "id": chat.id,
+        "telegram_chat_id": chat.telegram_chat_id,
+        "name": chat.name or chat.telegram_chat_id,
+    }
+
+
+def serialize_rule_summary(rule: ForwardRule) -> Dict[str, Any]:
+    return {
+        "id": rule.id,
+        "enable_rule": bool(rule.enable_rule),
+        "source_chat_id": rule.source_chat_id,
+        "target_chat_id": rule.target_chat_id,
+        "source_chat": serialize_chat(rule.source_chat) if rule.source_chat else None,
+        "target_chat": serialize_chat(rule.target_chat) if rule.target_chat else None,
+        "forward_mode": _enum_val(rule.forward_mode),
+        "handle_mode": _enum_val(rule.handle_mode),
+        "use_bot": bool(rule.use_bot),
+        "message_mode": _enum_val(rule.message_mode),
+        "is_replace": bool(rule.is_replace),
+        "is_ai": bool(rule.is_ai),
+        "ai_model": rule.ai_model,
+        "is_summary": bool(rule.is_summary),
+        "enable_ai_filter": bool(getattr(rule, "enable_ai_filter", False)),
+        "ai_filter_mode": getattr(rule, "ai_filter_mode", "block") or "block",
+        "enable_dedup": bool(getattr(rule, "enable_dedup", False)),
+        "dedup_window_minutes": int(getattr(rule, "dedup_window_minutes", 60) or 60),
+        "enable_push": bool(rule.enable_push),
+        "enable_delay": bool(rule.enable_delay),
+        "delay_seconds": rule.delay_seconds or 0,
+        "only_rss": bool(rule.only_rss),
+        "enable_sync": bool(rule.enable_sync),
+        "enable_media_type_filter": bool(rule.enable_media_type_filter),
+        "enable_media_size_filter": bool(rule.enable_media_size_filter),
+        "enable_extension_filter": bool(rule.enable_extension_filter),
+        "counts": {
+            "keywords": len(rule.keywords or []),
+            "blacklist_keywords": sum(1 for k in (rule.keywords or []) if k.is_blacklist),
+            "whitelist_keywords": sum(1 for k in (rule.keywords or []) if not k.is_blacklist),
+            "replace_rules": len(rule.replace_rules or []),
+            "push_configs": len(rule.push_config or []),
+            "rule_syncs": len(rule.rule_syncs or []),
+            "media_extensions": len(rule.media_extensions or []),
+        },
+        "rss_enabled": bool(rule.rss_config.enable_rss) if rule.rss_config else False,
+    }
+
+
+def serialize_rule_detail(rule: ForwardRule) -> Dict[str, Any]:
+    base = serialize_rule_summary(rule)
+    mt = rule.media_types
+    rc = rule.rss_config
+    base.update(
+        {
+            "is_preview": _enum_val(rule.is_preview),
+            "is_original_link": bool(rule.is_original_link),
+            "is_ufb": bool(rule.is_ufb),
+            "ufb_domain": rule.ufb_domain or "",
+            "ufb_item": rule.ufb_item or "main",
+            "is_delete_original": bool(rule.is_delete_original),
+            "is_original_sender": bool(rule.is_original_sender),
+            "userinfo_template": rule.userinfo_template or "**{name}**",
+            "time_template": rule.time_template or "{time}",
+            "original_link_template": rule.original_link_template or "原始连接：{original_link}",
+            "is_original_time": bool(rule.is_original_time),
+            "add_mode": _enum_val(rule.add_mode),
+            "is_filter_user_info": bool(rule.is_filter_user_info),
+            "enable_comment_button": bool(rule.enable_comment_button),
+            "max_media_size": rule.max_media_size if rule.max_media_size is not None else 10,
+            "is_send_over_media_size_message": bool(rule.is_send_over_media_size_message),
+            "extension_filter_mode": _enum_val(rule.extension_filter_mode),
+            "enable_reverse_blacklist": bool(rule.enable_reverse_blacklist),
+            "enable_reverse_whitelist": bool(rule.enable_reverse_whitelist),
+            "media_allow_text": bool(rule.media_allow_text),
+            "enable_only_push": bool(rule.enable_only_push),
+            "ai_prompt": rule.ai_prompt or "",
+            "enable_ai_upload_image": bool(rule.enable_ai_upload_image),
+            "summary_time": rule.summary_time or "07:00",
+            "summary_prompt": rule.summary_prompt or "",
+            "is_keyword_after_ai": bool(rule.is_keyword_after_ai),
+            "is_top_summary": bool(rule.is_top_summary),
+            # AI Moderation & Dedup
+            "enable_ai_filter": bool(getattr(rule, "enable_ai_filter", False)),
+            "ai_filter_model": getattr(rule, "ai_filter_model", None) or "",
+            "ai_filter_mode": getattr(rule, "ai_filter_mode", "block") or "block",
+            "ai_filter_categories": parse_categories(getattr(rule, "ai_filter_categories", "ads,spam,nsfw,scam")),
+            "ai_filter_prompt": getattr(rule, "ai_filter_prompt", None) or "",
+            "ai_filter_threshold": int(getattr(rule, "ai_filter_threshold", 70) or 70),
+            "ai_filter_on_error": getattr(rule, "ai_filter_on_error", "allow") or "allow",
+            "enable_dedup": bool(getattr(rule, "enable_dedup", False)),
+            "dedup_window_minutes": int(getattr(rule, "dedup_window_minutes", 60) or 60),
+            "keywords": [
+                {
+                    "id": k.id,
+                    "keyword": k.keyword,
+                    "is_regex": bool(k.is_regex),
+                    "is_blacklist": bool(k.is_blacklist),
+                }
+                for k in (rule.keywords or [])
+            ],
+            "replace_rules": [
+                {
+                    "id": r.id,
+                    "pattern": r.pattern,
+                    "content": r.content or "",
+                }
+                for r in (rule.replace_rules or [])
+            ],
+            "media_types": {
+                "photo": bool(mt.photo) if mt else False,
+                "document": bool(mt.document) if mt else False,
+                "video": bool(mt.video) if mt else False,
+                "audio": bool(mt.audio) if mt else False,
+                "voice": bool(mt.voice) if mt else False,
+            },
+            "media_extensions": [
+                {"id": e.id, "extension": e.extension}
+                for e in (rule.media_extensions or [])
+            ],
+            "push_configs": [
+                {
+                    "id": p.id,
+                    "enable_push_channel": bool(p.enable_push_channel),
+                    "push_channel": p.push_channel,
+                    "media_send_mode": p.media_send_mode or "Single",
+                }
+                for p in (rule.push_config or [])
+            ],
+            "rule_syncs": [
+                {"id": s.id, "sync_rule_id": s.sync_rule_id}
+                for s in (rule.rule_syncs or [])
+            ],
+            "rss_config": {
+                "enable_rss": bool(rc.enable_rss) if rc else False,
+                "rule_title": (rc.rule_title or "") if rc else "",
+                "rule_description": (rc.rule_description or "") if rc else "",
+                "language": (rc.language or "zh-CN") if rc else "zh-CN",
+                "max_items": (rc.max_items or 50) if rc else 50,
+                "is_auto_title": bool(rc.is_auto_title) if rc else False,
+                "is_auto_content": bool(rc.is_auto_content) if rc else False,
+                "is_ai_extract": bool(rc.is_ai_extract) if rc else False,
+                "ai_extract_prompt": (rc.ai_extract_prompt or "") if rc else "",
+                "is_auto_markdown_to_html": bool(rc.is_auto_markdown_to_html) if rc else False,
+                "enable_custom_title_pattern": bool(rc.enable_custom_title_pattern) if rc else False,
+                "enable_custom_content_pattern": bool(rc.enable_custom_content_pattern) if rc else False,
+            },
+        }
+    )
+    return base
+
+
+def serialize_audit_log(log: AuditLog) -> Dict[str, Any]:
+    return {
+        "id": log.id,
+        "rule_id": log.rule_id,
+        "source_chat_name": log.source_chat_name or "",
+        "target_chat_name": log.target_chat_name or "",
+        "created_at": log.created_at,
+        "status": log.status,
+        "filter_stage": log.filter_stage or "",
+        "original_text": log.original_text or "",
+        "processed_text": log.processed_text or "",
+        "ai_score": log.ai_score,
+        "ai_category": log.ai_category or "",
+        "ai_reason": log.ai_reason or "",
+        "error_message": log.error_message or "",
+    }
+
+
+def _load_rule(session, rule_id: int) -> ForwardRule:
+    rule = (
+        session.query(ForwardRule)
+        .options(
+            joinedload(ForwardRule.source_chat),
+            joinedload(ForwardRule.target_chat),
+            joinedload(ForwardRule.keywords),
+            joinedload(ForwardRule.replace_rules),
+            joinedload(ForwardRule.media_types),
+            joinedload(ForwardRule.media_extensions),
+            joinedload(ForwardRule.push_config),
+            joinedload(ForwardRule.rule_syncs),
+            joinedload(ForwardRule.rss_config),
+        )
+        .filter(ForwardRule.id == rule_id)
+        .first()
+    )
+    if not rule:
+        raise HTTPException(status_code=404, detail=f"规则 #{rule_id} 不存在")
+    return rule
+
+
+def _get_session_status() -> Dict[str, Any]:
+    def _info(path: Path) -> Dict[str, Any]:
+        if path.exists():
+            st = path.stat()
+            return {
+                "exists": True,
+                "size_bytes": st.st_size,
+                "updated_at": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        return {"exists": False, "size_bytes": 0, "updated_at": None}
+
+    return {
+        "user_session": _info(Path("./sessions/user.session")),
+        "bot_session": _info(Path("./sessions/bot.session")),
+    }
+
+
+def _get_provider_status() -> List[Dict[str, Any]]:
+    providers = [
+        ("OpenAI", "OPENAI_API_KEY", "OPENAI_API_BASE"),
+        ("Gemini", "GEMINI_API_KEY", "GEMINI_API_BASE"),
+        ("Claude", "CLAUDE_API_KEY", "CLAUDE_API_BASE"),
+        ("DeepSeek", "DEEPSEEK_API_KEY", "DEEPSEEK_API_BASE"),
+        ("Qwen", "QWEN_API_KEY", "QWEN_API_BASE"),
+        ("Grok", "GROK_API_KEY", "GROK_API_BASE"),
+    ]
+    out = []
+    for name, key_env, base_env in providers:
+        val = (os.getenv(key_env) or "").strip()
+        configured = bool(val) and not val.lower().startswith("your_")
+        out.append(
+            {
+                "name": name,
+                "env_key": key_env,
+                "configured": configured,
+                "custom_base": bool((os.getenv(base_env) or "").strip()),
+            }
+        )
+    return out
+
+
+PROMPT_PRESETS = {
+    "moderation": [
+        {
+            "id": "anti_ads_strict",
+            "name": "严格去广告与引流",
+            "categories": ["ads", "spam", "scam"],
+            "threshold": 65,
+            "prompt": "严格拦截一切商业推广、返利链接、优惠券软文、微商招代理、引流加群/加好友、博彩及虚拟币喊单信息；正常的行业新闻、产品发布与技术讨论请放行。",
+        },
+        {
+            "id": "tech_curated",
+            "name": "仅放行高质量科技/AI 资讯",
+            "categories": ["ads", "spam", "low_quality"],
+            "threshold": 60,
+            "prompt": "仅放行与软件开发、人工智能、开源项目、云原生、网络安全或重要科技新闻相关的高价值内容。拦截日常闲聊、抽奖活动、无实质内容的转评与情绪宣泄。",
+        },
+        {
+            "id": "safe_community",
+            "name": "全维度安全合规审查",
+            "categories": ["ads", "spam", "nsfw", "scam", "politics", "violence"],
+            "threshold": 70,
+            "prompt": "全面审查涉黄、涉暴、诈骗、灰黑产、政治极端与垃圾广告内容，保护目标频道环境安全纯净。",
+        },
+        {
+            "id": "news_verify",
+            "name": "新闻去水与防标题党",
+            "categories": ["ads", "spam", "low_quality"],
+            "threshold": 75,
+            "prompt": "拦截明显夸张震惊体、无信源谣言、软广推广及重复水贴，保留客观陈述的新闻快讯与公告。",
+        },
+    ],
+    "rewrite": [
+        {
+            "id": "news_brief",
+            "name": "精炼新闻快讯（保留核心事实）",
+            "prompt": "请将以下内容提炼为简洁清晰的中文快讯：保留时间、主体、关键数据与原链接，去除营销话术与无意义感叹词，控制在 3~5 句话以内。",
+        },
+        {
+            "id": "zh_translate",
+            "name": "高质量简体中文翻译",
+            "prompt": "请尊重原意与原有排版格式，将下面的内容翻译为自然流畅的简体中文，专有名词与代码保留英文原文。",
+        },
+        {
+            "id": "bilingual_card",
+            "name": "中英对照要点卡片",
+            "prompt": "请用简体中文提炼 3 条核心要点（每条不超过 25 字），并在下方附上原文关键摘录，输出结构清晰易读。",
+        },
+        {
+            "id": "de_marketing",
+            "name": "去营销化客观改写",
+            "prompt": "请去除原文中的广告宣传语气、过度修饰和引导关注话术，以中立客观的第三方口吻用简体中文重写核心信息。",
+        },
+    ],
+    "summary": [
+        {
+            "id": "daily_digest",
+            "name": "每日情报早报",
+            "prompt": "请按主题分类总结过去 24 小时内的全部消息：1）列出最重要的 3~5 条核心动态；2）按分类汇总其余有价值条目；3）忽略重复与无意义闲聊，语言简洁专业。",
+        },
+        {
+            "id": "tech_radar",
+            "name": "技术与开源雷达摘要",
+            "prompt": "请重点提取过去 24 小时内的开源项目发布、AI 模型更新、安全漏洞与深度技术文章，按「项目/事件 + 一句话亮点」格式输出。",
+        },
+    ],
+}
+
+
+# -------------------- Request Schemas --------------------
+
+class AuthCredentials(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class RegisterRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=64)
+    password: str = Field(..., min_length=6, max_length=128)
+    confirm_password: str = Field(..., min_length=6, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(..., min_length=6, max_length=128)
+    confirm_password: str
+
+
+class ChatCreate(BaseModel):
+    telegram_chat_id: str = Field(..., min_length=1)
+    name: Optional[str] = None
+
+
+class ChatUpdate(BaseModel):
+    telegram_chat_id: Optional[str] = None
+    name: Optional[str] = None
+
+
+class RuleCreate(BaseModel):
+    source_chat_id: Optional[int] = None
+    target_chat_id: Optional[int] = None
+    source_telegram_chat_id: Optional[str] = None
+    source_name: Optional[str] = None
+    target_telegram_chat_id: Optional[str] = None
+    target_name: Optional[str] = None
+    forward_mode: str = "blacklist"
+    use_bot: bool = True
+    enable_rule: bool = True
+    enable_ai_filter: bool = False
+    enable_dedup: bool = False
+
+
+class RuleBatchAction(BaseModel):
+    rule_ids: List[int]
+    action: str  # enable / disable / delete
+
+
+class RuleDuplicateRequest(BaseModel):
+    source_chat_id: int
+    target_chat_id: int
+
+
+class RuleSandboxTestRequest(BaseModel):
+    message_text: str = Field(..., min_length=1)
+    run_ai_moderation: bool = True
+    save_to_audit: bool = False
+
+
+class KeywordBatchCreate(BaseModel):
+    keywords: List[str]
+    is_regex: bool = False
+    is_blacklist: bool = True
+
+
+class ReplaceRuleCreate(BaseModel):
+    pattern: str = Field(..., min_length=1)
+    content: str = ""
+
+
+class MediaTypesUpdate(BaseModel):
+    photo: bool = False
+    document: bool = False
+    video: bool = False
+    audio: bool = False
+    voice: bool = False
+
+
+class MediaExtensionBatchCreate(BaseModel):
+    extensions: List[str]
+
+
+class PushConfigCreate(BaseModel):
+    push_channel: str = Field(..., min_length=1)
+    enable_push_channel: bool = True
+    media_send_mode: str = "Single"
+
+
+class PushConfigUpdate(BaseModel):
+    push_channel: Optional[str] = None
+    enable_push_channel: Optional[bool] = None
+    media_send_mode: Optional[str] = None
+
+
+class RuleSyncCreate(BaseModel):
+    sync_rule_id: int
+
+
+class RSSConfigUpdate(BaseModel):
+    enable_rss: Optional[bool] = None
+    rule_title: Optional[str] = None
+    rule_description: Optional[str] = None
+    language: Optional[str] = None
+    max_items: Optional[int] = None
+    is_auto_title: Optional[bool] = None
+    is_auto_content: Optional[bool] = None
+    is_ai_extract: Optional[bool] = None
+    ai_extract_prompt: Optional[str] = None
+    is_auto_markdown_to_html: Optional[bool] = None
+    enable_custom_title_pattern: Optional[bool] = None
+    enable_custom_content_pattern: Optional[bool] = None
+
+
+class AuditDecisionRequest(BaseModel):
+    action: str  # approve / reject
+
+
+class AIModelsConfigUpdate(BaseModel):
+    models_by_provider: Dict[str, List[str]]
+
+
+# -------------------- Auth Endpoints --------------------
+
+@api_router.get("/auth/status")
+def auth_status(user: Optional[User] = Depends(get_optional_user)):
+    session = get_session()
+    try:
+        has_user = session.query(User).count() > 0
+    finally:
+        session.close()
+    return {
+        "initialized": has_user,
+        "authenticated": user is not None,
+        "username": user.username if user else None,
+        "version": VERSION,
+    }
+
+
+@api_router.post("/auth/register")
+def auth_register(payload: RegisterRequest, response: Response):
+    if payload.password != payload.confirm_password:
+        raise HTTPException(status_code=400, detail="两次输入的密码不一致")
+
+    session = get_session()
+    try:
+        if session.query(User).count() > 0:
+            raise HTTPException(status_code=403, detail="管理员账号已初始化，请直接登录")
+
+        user = User(
+            username=payload.username.strip(),
+            password=generate_password_hash(payload.password),
+        )
+        session.add(user)
+        session.commit()
+
+        token = create_access_token(user.username)
+        response.set_cookie(
+            key="access_token",
+            value=token,
+            httponly=True,
+            samesite="lax",
+            max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        )
+        return {"success": True, "username": user.username}
+    finally:
+        session.close()
+
+
+@api_router.post("/auth/login")
+def auth_login(payload: AuthCredentials, response: Response):
+    session = get_session()
+    try:
+        user = session.query(User).filter(User.username == payload.username.strip()).first()
+        if not user or not check_password_hash(user.password, payload.password):
+            raise HTTPException(status_code=401, detail="用户名或密码错误")
+
+        token = create_access_token(user.username)
+        response.set_cookie(
+            key="access_token",
+            value=token,
+            httponly=True,
+            samesite="lax",
+            max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        )
+        return {"success": True, "username": user.username}
+    finally:
+        session.close()
+
+
+@api_router.post("/auth/logout")
+def auth_logout(response: Response):
+    response.delete_cookie("access_token")
+    return {"success": True}
+
+
+@api_router.post("/auth/change-password")
+def auth_change_password(payload: ChangePasswordRequest, user: User = Depends(require_user)):
+    if payload.new_password != payload.confirm_password:
+        raise HTTPException(status_code=400, detail="两次输入的新密码不一致")
+
+    session = get_session()
+    try:
+        db_user = session.query(User).filter(User.username == user.username).first()
+        if not db_user or not check_password_hash(db_user.password, payload.current_password):
+            raise HTTPException(status_code=400, detail="当前密码不正确")
+
+        db_user.password = generate_password_hash(payload.new_password)
+        session.commit()
+        return {"success": True, "message": "密码修改成功"}
+    finally:
+        session.close()
+
+
+# -------------------- Overview & Meta --------------------
+
+def _audit_summary(session) -> Dict[str, int]:
+    all_logs = session.query(AuditLog.status).all()
+    counts: Dict[str, int] = {
+        "total": len(all_logs),
+        "forwarded": 0,
+        "tagged_ai": 0,
+        "blocked_ai": 0,
+        "blocked_keyword": 0,
+        "blocked_media": 0,
+        "blocked_dedup": 0,
+        "pending_review": 0,
+        "approved": 0,
+        "rejected": 0,
+        "error": 0,
+    }
+    for (st,) in all_logs:
+        if st in counts:
+            counts[st] += 1
+    return counts
+
+
+@api_router.get("/overview")
+def get_overview(user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        rules = (
+            session.query(ForwardRule)
+            .options(
+                joinedload(ForwardRule.source_chat),
+                joinedload(ForwardRule.target_chat),
+                joinedload(ForwardRule.keywords),
+                joinedload(ForwardRule.replace_rules),
+                joinedload(ForwardRule.push_config),
+                joinedload(ForwardRule.rule_syncs),
+                joinedload(ForwardRule.media_extensions),
+                joinedload(ForwardRule.rss_config),
+            )
+            .order_by(ForwardRule.id.desc())
+            .all()
+        )
+        total_chats = session.query(Chat).count()
+        total_keywords = session.query(Keyword).count()
+        total_replaces = session.query(ReplaceRule).count()
+        audit_stats = _audit_summary(session)
+
+        db_path = Path("./db/forward.db")
+        db_size_bytes = db_path.stat().st_size if db_path.exists() else 0
+
+        return {
+            "version": VERSION,
+            "stats": {
+                "total_rules": len(rules),
+                "enabled_rules": sum(1 for r in rules if r.enable_rule),
+                "disabled_rules": sum(1 for r in rules if not r.enable_rule),
+                "total_chats": total_chats,
+                "total_keywords": total_keywords,
+                "total_replaces": total_replaces,
+                "ai_rules": sum(1 for r in rules if r.is_ai or r.is_summary),
+                "ai_filter_rules": sum(1 for r in rules if getattr(r, "enable_ai_filter", False)),
+                "dedup_rules": sum(1 for r in rules if getattr(r, "enable_dedup", False)),
+                "push_rules": sum(1 for r in rules if r.enable_push),
+                "rss_rules": sum(1 for r in rules if r.rss_config and r.rss_config.enable_rss),
+                "db_size_bytes": db_size_bytes,
+            },
+            "audit": audit_stats,
+            "sessions": _get_session_status(),
+            "ai_providers": _get_provider_status(),
+            "recent_rules": [serialize_rule_summary(r) for r in rules[:6]],
+        }
+    finally:
+        session.close()
+
+
+@api_router.get("/meta")
+def get_meta(user: User = Depends(require_user)):
+    return {
+        "version": VERSION,
+        "enums": {
+            "forward_modes": [
+                {"value": ForwardMode.BLACKLIST.value, "label": "仅黑名单"},
+                {"value": ForwardMode.WHITELIST.value, "label": "仅白名单"},
+                {"value": ForwardMode.BLACKLIST_THEN_WHITELIST.value, "label": "先黑名单后白名单"},
+                {"value": ForwardMode.WHITELIST_THEN_BLACKLIST.value, "label": "先白名单后黑名单"},
+            ],
+            "preview_modes": [
+                {"value": PreviewMode.FOLLOW.value, "label": "跟随原消息"},
+                {"value": PreviewMode.ON.value, "label": "开启预览"},
+                {"value": PreviewMode.OFF.value, "label": "关闭预览"},
+            ],
+            "message_modes": [
+                {"value": MessageMode.MARKDOWN.value, "label": "Markdown"},
+                {"value": MessageMode.HTML.value, "label": "HTML"},
+            ],
+            "add_modes": [
+                {"value": AddMode.BLACKLIST.value, "label": "黑名单"},
+                {"value": AddMode.WHITELIST.value, "label": "白名单"},
+            ],
+            "handle_modes": [
+                {"value": HandleMode.FORWARD.value, "label": "转发模式"},
+                {"value": HandleMode.EDIT.value, "label": "编辑原消息"},
+            ],
+            "ai_filter_modes": [
+                {"value": "block", "label": "严格拦截", "desc": "命中风险阈值时直接阻止转发"},
+                {"value": "tag", "label": "打标放行", "desc": "放行转发但在顶部附加 AI 审查警示标签"},
+                {"value": "review", "label": "进入待审队列", "desc": "暂缓转发，转入网页「AI 待审队列」人工决策"},
+            ],
+            "ai_filter_categories": [
+                {"value": k, "label": v} for k, v in MODERATION_CATEGORY_LABELS.items()
+            ],
+        },
+        "ai_models": load_ai_models("list"),
+        "ai_models_by_provider": load_ai_models("dict"),
+        "prompt_presets": PROMPT_PRESETS,
+        "summary_times": load_summary_times(),
+        "delay_times": [int(x) for x in load_delay_times() if str(x).isdigit()],
+        "max_media_sizes": [int(x) for x in load_max_media_size() if str(x).isdigit()],
+        "common_media_extensions": list(dict.fromkeys(load_media_extensions())),
+    }
+
+
+# -------------------- Chats CRUD --------------------
+
+@api_router.get("/chats")
+def list_chats(user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        chats = (
+            session.query(Chat)
+            .options(joinedload(Chat.source_rules), joinedload(Chat.target_rules))
+            .order_by(Chat.id.asc())
+            .all()
+        )
+        return [
+            {
+                "id": c.id,
+                "telegram_chat_id": c.telegram_chat_id,
+                "name": c.name or c.telegram_chat_id,
+                "source_rule_count": len(c.source_rules or []),
+                "target_rule_count": len(c.target_rules or []),
+            }
+            for c in chats
+        ]
+    finally:
+        session.close()
+
+
+@api_router.post("/chats", status_code=201)
+def create_chat(payload: ChatCreate, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        tid = payload.telegram_chat_id.strip()
+        existing = session.query(Chat).filter(Chat.telegram_chat_id == tid).first()
+        if existing:
+            raise HTTPException(status_code=409, detail=f"聊天 ID {tid} 已存在")
+        chat = Chat(telegram_chat_id=tid, name=(payload.name or "").strip() or tid)
+        session.add(chat)
+        session.commit()
+        return serialize_chat(chat)
+    finally:
+        session.close()
+
+
+@api_router.put("/chats/{chat_id}")
+def update_chat(chat_id: int, payload: ChatUpdate, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        chat = session.query(Chat).filter(Chat.id == chat_id).first()
+        if not chat:
+            raise HTTPException(status_code=404, detail="聊天记录不存在")
+        if payload.telegram_chat_id is not None and payload.telegram_chat_id.strip():
+            chat.telegram_chat_id = payload.telegram_chat_id.strip()
+        if payload.name is not None:
+            chat.name = payload.name.strip()
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            raise HTTPException(status_code=409, detail="该 Telegram Chat ID 已被其他记录占用")
+        return serialize_chat(chat)
+    finally:
+        session.close()
+
+
+@api_router.delete("/chats/{chat_id}")
+def delete_chat(chat_id: int, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        chat = session.query(Chat).filter(Chat.id == chat_id).first()
+        if not chat:
+            raise HTTPException(status_code=404, detail="聊天记录不存在")
+        ref_count = (
+            session.query(ForwardRule)
+            .filter((ForwardRule.source_chat_id == chat_id) | (ForwardRule.target_chat_id == chat_id))
+            .count()
+        )
+        if ref_count > 0:
+            raise HTTPException(
+                status_code=409,
+                detail=f"该聊天正被 {ref_count} 条转发规则引用，请先删除或修改相关规则",
+            )
+        session.delete(chat)
+        session.commit()
+        return {"success": True}
+    finally:
+        session.close()
+
+
+# -------------------- Forward Rules CRUD & Batch --------------------
+
+@api_router.get("/rules")
+def list_rules(q: Optional[str] = None, enabled: Optional[bool] = None, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        rules = (
+            session.query(ForwardRule)
+            .options(
+                joinedload(ForwardRule.source_chat),
+                joinedload(ForwardRule.target_chat),
+                joinedload(ForwardRule.keywords),
+                joinedload(ForwardRule.replace_rules),
+                joinedload(ForwardRule.push_config),
+                joinedload(ForwardRule.rule_syncs),
+                joinedload(ForwardRule.media_extensions),
+                joinedload(ForwardRule.rss_config),
+            )
+            .order_by(ForwardRule.id.asc())
+            .all()
+        )
+        items = [serialize_rule_summary(r) for r in rules]
+        if enabled is not None:
+            items = [item for item in items if item["enable_rule"] == enabled]
+        if q and q.strip():
+            needle = q.strip().lower()
+            items = [
+                item
+                for item in items
+                if needle in str(item["id"])
+                or needle in ((item["source_chat"] or {}).get("name", "")).lower()
+                or needle in ((item["source_chat"] or {}).get("telegram_chat_id", "")).lower()
+                or needle in ((item["target_chat"] or {}).get("name", "")).lower()
+                or needle in ((item["target_chat"] or {}).get("telegram_chat_id", "")).lower()
+            ]
+        return items
+    finally:
+        session.close()
+
+
+@api_router.post("/rules/batch")
+def batch_rules(payload: RuleBatchAction, user: User = Depends(require_user)):
+    if not payload.rule_ids:
+        return {"affected": 0}
+    session = get_session()
+    try:
+        rules = session.query(ForwardRule).filter(ForwardRule.id.in_(payload.rule_ids)).all()
+        affected = 0
+        for rule in rules:
+            if payload.action == "enable":
+                rule.enable_rule = True
+                affected += 1
+            elif payload.action == "disable":
+                rule.enable_rule = False
+                affected += 1
+            elif payload.action == "delete":
+                session.query(Keyword).filter(Keyword.rule_id == rule.id).delete()
+                session.query(RuleSync).filter(RuleSync.sync_rule_id == rule.id).delete()
+                session.delete(rule)
+                affected += 1
+            else:
+                raise HTTPException(status_code=400, detail=f"不支持的批量操作: {payload.action}")
+        session.commit()
+        return {"success": True, "affected": affected}
+    finally:
+        session.close()
+
+
+@api_router.get("/rules/{rule_id}")
+def get_rule(rule_id: int, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        rule = _load_rule(session, rule_id)
+        return serialize_rule_detail(rule)
+    finally:
+        session.close()
+
+
+def _resolve_or_create_chat(session, chat_id: Optional[int], tg_id: Optional[str], name: Optional[str]) -> Chat:
+    if chat_id is not None:
+        chat = session.query(Chat).filter(Chat.id == chat_id).first()
+        if not chat:
+            raise HTTPException(status_code=404, detail=f"找不到聊天记录 #{chat_id}")
+        return chat
+    if tg_id and tg_id.strip():
+        clean_tid = tg_id.strip()
+        chat = session.query(Chat).filter(Chat.telegram_chat_id == clean_tid).first()
+        if not chat:
+            chat = Chat(telegram_chat_id=clean_tid, name=(name or "").strip() or clean_tid)
+            session.add(chat)
+            session.flush()
+        return chat
+    raise HTTPException(status_code=400, detail="请提供已有聊天 ID 或新的 Telegram Chat ID")
+
+
+@api_router.post("/rules", status_code=201)
+def create_rule(payload: RuleCreate, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        src = _resolve_or_create_chat(session, payload.source_chat_id, payload.source_telegram_chat_id, payload.source_name)
+        dst = _resolve_or_create_chat(session, payload.target_chat_id, payload.target_telegram_chat_id, payload.target_name)
+
+        exists = (
+            session.query(ForwardRule)
+            .filter(ForwardRule.source_chat_id == src.id, ForwardRule.target_chat_id == dst.id)
+            .first()
+        )
+        if exists:
+            raise HTTPException(status_code=409, detail=f"该源聊天到目标聊天的转发规则已存在 (规则 #{exists.id})")
+
+        rule = ForwardRule(
+            source_chat_id=src.id,
+            target_chat_id=dst.id,
+            forward_mode=_parse_enum(ForwardMode, payload.forward_mode),
+            use_bot=payload.use_bot,
+            enable_rule=payload.enable_rule,
+            enable_ai_filter=payload.enable_ai_filter,
+            enable_dedup=payload.enable_dedup,
+        )
+        session.add(rule)
+        session.flush()
+
+        mt = MediaTypes(rule_id=rule.id)
+        session.add(mt)
+        session.commit()
+
+        loaded = _load_rule(session, rule.id)
+        return serialize_rule_detail(loaded)
+    finally:
+        session.close()
+
+
+BOOLEAN_RULE_FIELDS = {
+    "enable_rule",
+    "use_bot",
+    "is_replace",
+    "is_original_link",
+    "is_ufb",
+    "is_delete_original",
+    "is_original_sender",
+    "is_original_time",
+    "is_filter_user_info",
+    "enable_comment_button",
+    "enable_media_type_filter",
+    "enable_media_size_filter",
+    "is_send_over_media_size_message",
+    "enable_extension_filter",
+    "enable_reverse_blacklist",
+    "enable_reverse_whitelist",
+    "media_allow_text",
+    "enable_push",
+    "enable_only_push",
+    "is_ai",
+    "enable_ai_upload_image",
+    "is_summary",
+    "is_keyword_after_ai",
+    "is_top_summary",
+    "enable_ai_filter",
+    "enable_dedup",
+    "enable_delay",
+    "only_rss",
+    "enable_sync",
+}
+
+STRING_RULE_FIELDS = {
+    "ufb_domain",
+    "ufb_item",
+    "userinfo_template",
+    "time_template",
+    "original_link_template",
+    "ai_model",
+    "ai_prompt",
+    "summary_time",
+    "summary_prompt",
+    "ai_filter_model",
+    "ai_filter_mode",
+    "ai_filter_prompt",
+    "ai_filter_on_error",
+}
+
+INT_RULE_FIELDS = {
+    "source_chat_id",
+    "target_chat_id",
+    "max_media_size",
+    "delay_seconds",
+    "ai_filter_threshold",
+    "dedup_window_minutes",
+}
+
+ENUM_RULE_FIELDS = {
+    "forward_mode": ForwardMode,
+    "is_preview": PreviewMode,
+    "message_mode": MessageMode,
+    "add_mode": AddMode,
+    "handle_mode": HandleMode,
+    "extension_filter_mode": AddMode,
+}
+
+
+@api_router.patch("/rules/{rule_id}")
+def update_rule(rule_id: int, updates: Dict[str, Any], user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        rule = _load_rule(session, rule_id)
+        for key, value in updates.items():
+            if key == "ai_filter_categories":
+                if isinstance(value, list):
+                    rule.ai_filter_categories = ",".join(str(x).strip() for x in value if str(x).strip())
+                elif isinstance(value, str):
+                    rule.ai_filter_categories = value.strip()
+            elif key in BOOLEAN_RULE_FIELDS:
+                setattr(rule, key, bool(value))
+            elif key in STRING_RULE_FIELDS:
+                setattr(rule, key, None if value is None else str(value))
+            elif key in INT_RULE_FIELDS:
+                if value is not None:
+                    val = int(value)
+                    if key == "ai_filter_threshold":
+                        val = max(0, min(100, val))
+                    elif key == "dedup_window_minutes":
+                        val = max(1, min(10080, val))
+                    setattr(rule, key, val)
+            elif key in ENUM_RULE_FIELDS:
+                setattr(rule, key, _parse_enum(ENUM_RULE_FIELDS[key], value))
+
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            raise HTTPException(status_code=409, detail="相同的源聊天与目标聊天规则已存在")
+
+        loaded = _load_rule(session, rule_id)
+        return serialize_rule_detail(loaded)
+    finally:
+        session.close()
+
+
+@api_router.delete("/rules/{rule_id}")
+def delete_rule(rule_id: int, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        rule = session.query(ForwardRule).filter(ForwardRule.id == rule_id).first()
+        if not rule:
+            raise HTTPException(status_code=404, detail="规则不存在")
+        session.query(Keyword).filter(Keyword.rule_id == rule_id).delete()
+        session.query(RuleSync).filter(RuleSync.sync_rule_id == rule_id).delete()
+        session.delete(rule)
+        session.commit()
+        return {"success": True}
+    finally:
+        session.close()
+
+
+@api_router.post("/rules/{rule_id}/duplicate", status_code=201)
+def duplicate_rule(rule_id: int, payload: RuleDuplicateRequest, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        src_rule = _load_rule(session, rule_id)
+        exists = (
+            session.query(ForwardRule)
+            .filter(
+                ForwardRule.source_chat_id == payload.source_chat_id,
+                ForwardRule.target_chat_id == payload.target_chat_id,
+            )
+            .first()
+        )
+        if exists:
+            raise HTTPException(status_code=409, detail=f"目标组合已存在规则 #{exists.id}")
+
+        new_rule = ForwardRule(
+            source_chat_id=payload.source_chat_id,
+            target_chat_id=payload.target_chat_id,
+            forward_mode=src_rule.forward_mode,
+            use_bot=src_rule.use_bot,
+            message_mode=src_rule.message_mode,
+            is_replace=src_rule.is_replace,
+            is_preview=src_rule.is_preview,
+            is_original_link=src_rule.is_original_link,
+            is_ufb=src_rule.is_ufb,
+            ufb_domain=src_rule.ufb_domain,
+            ufb_item=src_rule.ufb_item,
+            is_delete_original=src_rule.is_delete_original,
+            is_original_sender=src_rule.is_original_sender,
+            userinfo_template=src_rule.userinfo_template,
+            time_template=src_rule.time_template,
+            original_link_template=src_rule.original_link_template,
+            is_original_time=src_rule.is_original_time,
+            add_mode=src_rule.add_mode,
+            enable_rule=src_rule.enable_rule,
+            is_filter_user_info=src_rule.is_filter_user_info,
+            handle_mode=src_rule.handle_mode,
+            enable_comment_button=src_rule.enable_comment_button,
+            enable_media_type_filter=src_rule.enable_media_type_filter,
+            enable_media_size_filter=src_rule.enable_media_size_filter,
+            max_media_size=src_rule.max_media_size,
+            is_send_over_media_size_message=src_rule.is_send_over_media_size_message,
+            enable_extension_filter=src_rule.enable_extension_filter,
+            extension_filter_mode=src_rule.extension_filter_mode,
+            enable_reverse_blacklist=src_rule.enable_reverse_blacklist,
+            enable_reverse_whitelist=src_rule.enable_reverse_whitelist,
+            media_allow_text=src_rule.media_allow_text,
+            enable_push=src_rule.enable_push,
+            enable_only_push=src_rule.enable_only_push,
+            is_ai=src_rule.is_ai,
+            ai_model=src_rule.ai_model,
+            ai_prompt=src_rule.ai_prompt,
+            enable_ai_upload_image=src_rule.enable_ai_upload_image,
+            is_summary=src_rule.is_summary,
+            summary_time=src_rule.summary_time,
+            summary_prompt=src_rule.summary_prompt,
+            is_keyword_after_ai=src_rule.is_keyword_after_ai,
+            is_top_summary=src_rule.is_top_summary,
+            enable_ai_filter=getattr(src_rule, "enable_ai_filter", False),
+            ai_filter_model=getattr(src_rule, "ai_filter_model", None),
+            ai_filter_mode=getattr(src_rule, "ai_filter_mode", "block"),
+            ai_filter_categories=getattr(src_rule, "ai_filter_categories", "ads,spam,nsfw,scam"),
+            ai_filter_prompt=getattr(src_rule, "ai_filter_prompt", None),
+            ai_filter_threshold=getattr(src_rule, "ai_filter_threshold", 70),
+            ai_filter_on_error=getattr(src_rule, "ai_filter_on_error", "allow"),
+            enable_dedup=getattr(src_rule, "enable_dedup", False),
+            dedup_window_minutes=getattr(src_rule, "dedup_window_minutes", 60),
+            enable_delay=src_rule.enable_delay,
+            delay_seconds=src_rule.delay_seconds,
+            only_rss=src_rule.only_rss,
+            enable_sync=False,
+        )
+        session.add(new_rule)
+        session.flush()
+
+        for kw in src_rule.keywords or []:
+            session.add(
+                Keyword(
+                    rule_id=new_rule.id,
+                    keyword=kw.keyword,
+                    is_regex=kw.is_regex,
+                    is_blacklist=kw.is_blacklist,
+                )
+            )
+        for rep in src_rule.replace_rules or []:
+            session.add(ReplaceRule(rule_id=new_rule.id, pattern=rep.pattern, content=rep.content))
+        if src_rule.media_types:
+            mt = src_rule.media_types
+            session.add(
+                MediaTypes(
+                    rule_id=new_rule.id,
+                    photo=mt.photo,
+                    document=mt.document,
+                    video=mt.video,
+                    audio=mt.audio,
+                    voice=mt.voice,
+                )
+            )
+        for ext in src_rule.media_extensions or []:
+            session.add(MediaExtensions(rule_id=new_rule.id, extension=ext.extension))
+
+        session.commit()
+        return serialize_rule_detail(_load_rule(session, new_rule.id))
+    finally:
+        session.close()
+
+
+# -------------------- Rule Sandbox / Dry-Run Simulator --------------------
+
+def _match_keywords(text: str, keywords: List[Keyword]) -> List[str]:
+    matched = []
+    for kw in keywords:
+        pat = kw.keyword or ""
+        if not pat:
+            continue
+        if kw.is_regex:
+            try:
+                if re.search(pat, text, flags=re.IGNORECASE):
+                    matched.append(f"[正则] {pat}")
+            except re.error:
+                continue
+        else:
+            if pat.lower() in text.lower():
+                matched.append(pat)
+    return matched
+
+
+def _heuristic_moderation(text: str, categories: List[str], threshold: int) -> Dict[str, Any]:
+    """当未配置真实 AI API Key 时，在沙盒中提供启发式本地模拟审查"""
+    lowered = text.lower()
+    score = 10
+    hit_cat = "clean"
+    reasons = []
+    ad_signals = ["优惠券", "返利", "加微信", "加v", "限时特价", "广告", "推广", "招代理", "私聊领取", "promo", "discount"]
+    scam_signals = ["博彩", "刷单", "日赚", "稳赚", "兼职高薪", "色情", "裸聊", "casino"]
+    if "scam" in categories or "nsfw" in categories:
+        hits = [w for w in scam_signals if w in lowered]
+        if hits:
+            score = max(score, 88)
+            hit_cat = "scam"
+            reasons.append(f"命中高风险词: {', '.join(hits[:3])}")
+    if "ads" in categories or "spam" in categories:
+        hits = [w for w in ad_signals if w in lowered]
+        if hits:
+            score = max(score, 78)
+            hit_cat = "ads" if hit_cat == "clean" else hit_cat
+            reasons.append(f"疑似营销推广词: {', '.join(hits[:3])}")
+    return {
+        "allow": score < threshold,
+        "score": score,
+        "category": hit_cat,
+        "reason": "；".join(reasons) if reasons else "未发现明显违规特征（本地启发式模拟，配置 AI Key 后将调用真实大模型）",
+        "model": "heuristic-fallback",
+        "triggered": score >= threshold,
+        "simulated": True,
+    }
+
+
+@api_router.post("/rules/{rule_id}/test")
+async def test_rule_sandbox(rule_id: int, payload: RuleSandboxTestRequest, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        rule = _load_rule(session, rule_id)
+        text = payload.message_text
+        steps: List[Dict[str, Any]] = []
+        will_forward = True
+        final_status = "forwarded"
+        ai_result: Optional[Dict[str, Any]] = None
+
+        # Step 1: Keyword Filter
+        black_kws = [k for k in (rule.keywords or []) if k.is_blacklist]
+        white_kws = [k for k in (rule.keywords or []) if not k.is_blacklist]
+        black_hits = _match_keywords(text, black_kws)
+        white_hits = _match_keywords(text, white_kws)
+
+        mode = _enum_val(rule.forward_mode)
+        kw_pass = True
+        kw_detail = "通过关键词检查"
+
+        if mode == ForwardMode.BLACKLIST.value:
+            hit = len(black_hits) > 0
+            kw_pass = hit if rule.enable_reverse_blacklist else (not hit)
+            kw_detail = f"命中黑名单: {', '.join(black_hits)}" if hit else "未命中黑名单"
+        elif mode == ForwardMode.WHITELIST.value:
+            hit = len(white_hits) > 0
+            kw_pass = (not hit) if rule.enable_reverse_whitelist else hit
+            kw_detail = f"命中白名单: {', '.join(white_hits)}" if hit else "未命中任何白名单关键词"
+        elif mode == ForwardMode.BLACKLIST_THEN_WHITELIST.value:
+            if black_hits and not rule.enable_reverse_blacklist:
+                kw_pass = False
+                kw_detail = f"被黑名单拦截: {', '.join(black_hits)}"
+            elif white_kws and not white_hits:
+                kw_pass = False
+                kw_detail = "通过黑名单但未命中白名单"
+            else:
+                kw_detail = "依次通过黑名单与白名单"
+        elif mode == ForwardMode.WHITELIST_THEN_BLACKLIST.value:
+            if white_kws and not white_hits:
+                kw_pass = False
+                kw_detail = "未命中白名单"
+            elif black_hits:
+                kw_pass = False
+                kw_detail = f"命中白名单但被黑名单拦截: {', '.join(black_hits)}"
+            else:
+                kw_detail = "依次通过白名单与黑名单"
+
+        steps.append(
+            {
+                "stage": "关键词过滤 (KeywordFilter)",
+                "passed": kw_pass,
+                "detail": kw_detail,
+                "matches": black_hits + white_hits,
+            }
+        )
+        if not kw_pass:
+            will_forward = False
+            final_status = "blocked_keyword"
+
+        # Step 2: Replace Rules
+        transformed = text
+        applied_replaces = []
+        if will_forward and rule.is_replace and rule.replace_rules:
+            for rep in rule.replace_rules:
+                try:
+                    new_text, count = re.subn(rep.pattern, rep.content or "", transformed)
+                    if count > 0:
+                        applied_replaces.append(f"{rep.pattern} → {rep.content or '(删除)'} (×{count})")
+                        transformed = new_text
+                except re.error as err:
+                    applied_replaces.append(f"正则语法错误 {rep.pattern}: {err}")
+            steps.append(
+                {
+                    "stage": "内容替换 (ReplaceFilter)",
+                    "passed": True,
+                    "detail": f"执行了 {len(applied_replaces)} 处替换" if applied_replaces else "无命中替换项",
+                    "matches": applied_replaces,
+                }
+            )
+        elif will_forward:
+            steps.append(
+                {
+                    "stage": "内容替换 (ReplaceFilter)",
+                    "passed": True,
+                    "detail": "未启用替换或无替换规则",
+                    "matches": [],
+                }
+            )
+
+        # Step 3: AI Moderation
+        if will_forward and getattr(rule, "enable_ai_filter", False) and payload.run_ai_moderation:
+            cats = parse_categories(getattr(rule, "ai_filter_categories", "ads,spam,nsfw,scam"))
+            threshold = int(getattr(rule, "ai_filter_threshold", 70) or 70)
+            ai_mode = getattr(rule, "ai_filter_mode", "block") or "block"
+            model_name = getattr(rule, "ai_filter_model", None) or rule.ai_model or DEFAULT_AI_MODEL
+            custom_prompt = getattr(rule, "ai_filter_prompt", "") or ""
+            try:
+                ai_result = await evaluate_content_with_ai(
+                    message_text=transformed,
+                    model_name=model_name,
+                    categories=cats,
+                    custom_prompt=custom_prompt,
+                    threshold=threshold,
+                )
+                ai_result["simulated"] = False
+            except Exception as exc:
+                logger.info(f"沙盒真实 AI 调用不可用，回退启发式模拟: {exc}")
+                ai_result = _heuristic_moderation(transformed, cats, threshold)
+                ai_result["fallback_notice"] = str(exc)
+
+            triggered = bool(ai_result["triggered"])
+            cat_label = MODERATION_CATEGORY_LABELS.get(ai_result["category"], ai_result["category"])
+            if not triggered:
+                steps.append(
+                    {
+                        "stage": "AI 内容审查 (AIModerationFilter)",
+                        "passed": True,
+                        "detail": f"审查通过 · 风险分 {ai_result['score']}/{threshold} · {ai_result['reason']}",
+                        "matches": [f"模型: {ai_result['model']}"],
+                    }
+                )
+            elif ai_mode == "tag":
+                transformed = f"⚠️ [AI审查 · {cat_label} · 风险{ai_result['score']}] {ai_result['reason']}\n\n{transformed}"
+                final_status = "tagged_ai"
+                steps.append(
+                    {
+                        "stage": "AI 内容审查 (AIModerationFilter)",
+                        "passed": True,
+                        "detail": f"触发打标放行 · 风险分 {ai_result['score']}/{threshold} · {cat_label}",
+                        "matches": [ai_result["reason"]],
+                    }
+                )
+            elif ai_mode == "review":
+                will_forward = False
+                final_status = "pending_review"
+                steps.append(
+                    {
+                        "stage": "AI 内容审查 (AIModerationFilter)",
+                        "passed": False,
+                        "detail": f"转入人工待审队列 · 风险分 {ai_result['score']}/{threshold} · {cat_label}",
+                        "matches": [ai_result["reason"]],
+                    }
+                )
+            else:
+                will_forward = False
+                final_status = "blocked_ai"
+                steps.append(
+                    {
+                        "stage": "AI 内容审查 (AIModerationFilter)",
+                        "passed": False,
+                        "detail": f"AI 严格拦截 · 风险分 {ai_result['score']}/{threshold} · {cat_label}",
+                        "matches": [ai_result["reason"]],
+                    }
+                )
+        elif will_forward:
+            steps.append(
+                {
+                    "stage": "AI 内容审查 (AIModerationFilter)",
+                    "passed": True,
+                    "detail": "该规则未开启 AI 内容审查",
+                    "matches": [],
+                }
+            )
+
+        if payload.save_to_audit:
+            log = AuditLog(
+                rule_id=rule.id,
+                source_chat_name=rule.source_chat.name if rule.source_chat else str(rule.source_chat_id),
+                target_chat_name=rule.target_chat.name if rule.target_chat else str(rule.target_chat_id),
+                created_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+                status=final_status,
+                filter_stage="SandboxTest",
+                original_text=text[:4000],
+                processed_text=transformed[:4000],
+                ai_score=ai_result.get("score") if ai_result else None,
+                ai_category=ai_result.get("category") if ai_result else None,
+                ai_reason=ai_result.get("reason") if ai_result else None,
+            )
+            session.add(log)
+            session.commit()
+
+        return {
+            "rule_id": rule.id,
+            "will_forward": will_forward,
+            "final_status": final_status,
+            "original_text": text,
+            "output_text": transformed,
+            "ai_result": ai_result,
+            "steps": steps,
+        }
+    finally:
+        session.close()
+
+
+# -------------------- Audit Logs & AI Review Queue --------------------
+
+@api_router.get("/logs")
+def list_audit_logs(
+    status_filter: Optional[str] = None,
+    rule_id: Optional[int] = None,
+    q: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 30,
+    user: User = Depends(require_user),
+):
+    session = get_session()
+    try:
+        query = session.query(AuditLog)
+        if status_filter and status_filter != "all":
+            query = query.filter(AuditLog.status == status_filter)
+        if rule_id is not None:
+            query = query.filter(AuditLog.rule_id == rule_id)
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            query = query.filter(
+                (AuditLog.original_text.ilike(like))
+                | (AuditLog.ai_reason.ilike(like))
+                | (AuditLog.source_chat_name.ilike(like))
+                | (AuditLog.target_chat_name.ilike(like))
+            )
+
+        total = query.count()
+        page = max(1, page)
+        page_size = max(1, min(100, page_size))
+        rows = (
+            query.order_by(desc(AuditLog.id))
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
+        return {
+            "items": [serialize_audit_log(r) for r in rows],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "summary": _audit_summary(session),
+        }
+    finally:
+        session.close()
+
+
+@api_router.post("/logs/{log_id}/decision")
+def decide_audit_log(log_id: int, payload: AuditDecisionRequest, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        log = session.query(AuditLog).filter(AuditLog.id == log_id).first()
+        if not log:
+            raise HTTPException(status_code=404, detail="审计记录不存在")
+        if payload.action == "approve":
+            log.status = "approved"
+        elif payload.action == "reject":
+            log.status = "rejected"
+        else:
+            raise HTTPException(status_code=400, detail="无效操作，仅支持 approve / reject")
+        session.commit()
+        return serialize_audit_log(log)
+    finally:
+        session.close()
+
+
+@api_router.delete("/logs")
+def clear_audit_logs(status_filter: Optional[str] = None, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        q = session.query(AuditLog)
+        if status_filter and status_filter != "all":
+            q = q.filter(AuditLog.status == status_filter)
+        deleted = q.delete()
+        session.commit()
+        return {"deleted": deleted}
+    finally:
+        session.close()
+
+
+# -------------------- AI Models Config & System Status/Logs --------------------
+
+@api_router.get("/ai-config")
+def get_ai_config(user: User = Depends(require_user)):
+    return {
+        "default_model": DEFAULT_AI_MODEL,
+        "default_ai_prompt": DEFAULT_AI_PROMPT,
+        "default_summary_prompt": DEFAULT_SUMMARY_PROMPT,
+        "providers": _get_provider_status(),
+        "models_by_provider": load_ai_models("dict"),
+        "prompt_presets": PROMPT_PRESETS,
+    }
+
+
+@api_router.put("/ai-config/models")
+def update_ai_models_config(payload: AIModelsConfigUpdate, user: User = Depends(require_user)):
+    config_dir = Path("./config")
+    config_dir.mkdir(parents=True, exist_ok=True)
+    models_path = config_dir / "ai_models.json"
+    cleaned: Dict[str, List[str]] = {}
+    for provider, models in payload.models_by_provider.items():
+        p = provider.strip()
+        if not p:
+            continue
+        cleaned[p] = [m.strip() for m in models if m and m.strip()]
+    models_path.write_text(json.dumps(cleaned, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"success": True, "models_by_provider": cleaned}
+
+
+@api_router.get("/system/status")
+def get_system_status(user: User = Depends(require_user)):
+    db_path = Path("./db/forward.db")
+    log_path = Path("./logs/telegram_forwarder.log")
+    return {
+        "version": VERSION,
+        "timezone": DEFAULT_TIMEZONE,
+        "web_enabled": os.getenv("WEB_ENABLED", "true").lower() == "true",
+        "rss_enabled": os.getenv("RSS_ENABLED", "").lower() == "true",
+        "ufb_enabled": os.getenv("UFB_ENABLED", "").lower() == "true",
+        "sessions": _get_session_status(),
+        "providers": _get_provider_status(),
+        "db_size_bytes": db_path.stat().st_size if db_path.exists() else 0,
+        "log_size_bytes": log_path.stat().st_size if log_path.exists() else 0,
+    }
+
+
+@api_router.get("/system/logs")
+def get_system_logs(lines: int = 120, level: Optional[str] = None, q: Optional[str] = None, user: User = Depends(require_user)):
+    log_path = Path("./logs/telegram_forwarder.log")
+    if not log_path.exists():
+        return {"exists": False, "lines": [], "path": str(log_path)}
+    lines = max(20, min(500, lines))
+    try:
+        raw_lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        sliced = raw_lines[-lines:]
+        if level and level.upper() in ("INFO", "WARNING", "ERROR", "DEBUG"):
+            lvl = f" - {level.upper()} - "
+            sliced = [ln for ln in sliced if lvl in ln or level.upper() in ln]
+        if q and q.strip():
+            needle = q.strip().lower()
+            sliced = [ln for ln in sliced if needle in ln.lower()]
+        return {"exists": True, "lines": sliced, "total_lines": len(raw_lines), "path": str(log_path)}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"读取系统日志失败: {e}")
+
+
+# -------------------- Keywords --------------------
+
+@api_router.post("/rules/{rule_id}/keywords")
+def add_keywords(rule_id: int, payload: KeywordBatchCreate, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        _load_rule(session, rule_id)
+        added = 0
+        skipped = 0
+        for raw in payload.keywords:
+            kw = raw.strip()
+            if not kw:
+                continue
+            exists = (
+                session.query(Keyword)
+                .filter(
+                    Keyword.rule_id == rule_id,
+                    Keyword.keyword == kw,
+                    Keyword.is_regex == payload.is_regex,
+                    Keyword.is_blacklist == payload.is_blacklist,
+                )
+                .first()
+            )
+            if exists:
+                skipped += 1
+                continue
+            session.add(
+                Keyword(
+                    rule_id=rule_id,
+                    keyword=kw,
+                    is_regex=payload.is_regex,
+                    is_blacklist=payload.is_blacklist,
+                )
+            )
+            added += 1
+        session.commit()
+        return {"added": added, "skipped": skipped, "rule": serialize_rule_detail(_load_rule(session, rule_id))}
+    finally:
+        session.close()
+
+
+@api_router.delete("/rules/{rule_id}/keywords/{kw_id}")
+def delete_keyword(rule_id: int, kw_id: int, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        kw = session.query(Keyword).filter(Keyword.id == kw_id, Keyword.rule_id == rule_id).first()
+        if not kw:
+            raise HTTPException(status_code=404, detail="关键词不存在")
+        session.delete(kw)
+        session.commit()
+        return {"success": True}
+    finally:
+        session.close()
+
+
+@api_router.delete("/rules/{rule_id}/keywords")
+def clear_keywords(rule_id: int, is_blacklist: Optional[bool] = None, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        q = session.query(Keyword).filter(Keyword.rule_id == rule_id)
+        if is_blacklist is not None:
+            q = q.filter(Keyword.is_blacklist == is_blacklist)
+        deleted = q.delete()
+        session.commit()
+        return {"deleted": deleted}
+    finally:
+        session.close()
+
+
+# -------------------- Replace Rules --------------------
+
+@api_router.post("/rules/{rule_id}/replaces", status_code=201)
+def add_replace_rule(rule_id: int, payload: ReplaceRuleCreate, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        _load_rule(session, rule_id)
+        rep = ReplaceRule(rule_id=rule_id, pattern=payload.pattern, content=payload.content)
+        session.add(rep)
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            raise HTTPException(status_code=409, detail="相同的替换规则已存在")
+        return {"id": rep.id, "pattern": rep.pattern, "content": rep.content or ""}
+    finally:
+        session.close()
+
+
+@api_router.delete("/rules/{rule_id}/replaces/{rep_id}")
+def delete_replace_rule(rule_id: int, rep_id: int, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        rep = session.query(ReplaceRule).filter(ReplaceRule.id == rep_id, ReplaceRule.rule_id == rule_id).first()
+        if not rep:
+            raise HTTPException(status_code=404, detail="替换规则不存在")
+        session.delete(rep)
+        session.commit()
+        return {"success": True}
+    finally:
+        session.close()
+
+
+# -------------------- Media Types & Extensions --------------------
+
+@api_router.put("/rules/{rule_id}/media-types")
+def update_media_types(rule_id: int, payload: MediaTypesUpdate, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        _load_rule(session, rule_id)
+        mt = session.query(MediaTypes).filter(MediaTypes.rule_id == rule_id).first()
+        if not mt:
+            mt = MediaTypes(rule_id=rule_id)
+            session.add(mt)
+        mt.photo = payload.photo
+        mt.document = payload.document
+        mt.video = payload.video
+        mt.audio = payload.audio
+        mt.voice = payload.voice
+        session.commit()
+        return {
+            "photo": bool(mt.photo),
+            "document": bool(mt.document),
+            "video": bool(mt.video),
+            "audio": bool(mt.audio),
+            "voice": bool(mt.voice),
+        }
+    finally:
+        session.close()
+
+
+@api_router.post("/rules/{rule_id}/media-extensions")
+def add_media_extensions(rule_id: int, payload: MediaExtensionBatchCreate, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        _load_rule(session, rule_id)
+        added = 0
+        for raw in payload.extensions:
+            ext = raw.strip().lstrip(".").lower()
+            if not ext:
+                continue
+            exists = (
+                session.query(MediaExtensions)
+                .filter(MediaExtensions.rule_id == rule_id, MediaExtensions.extension == ext)
+                .first()
+            )
+            if not exists:
+                session.add(MediaExtensions(rule_id=rule_id, extension=ext))
+                added += 1
+        session.commit()
+        return {"added": added, "rule": serialize_rule_detail(_load_rule(session, rule_id))}
+    finally:
+        session.close()
+
+
+@api_router.delete("/rules/{rule_id}/media-extensions/{ext_id}")
+def delete_media_extension(rule_id: int, ext_id: int, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        ext = session.query(MediaExtensions).filter(MediaExtensions.id == ext_id, MediaExtensions.rule_id == rule_id).first()
+        if not ext:
+            raise HTTPException(status_code=404, detail="扩展名记录不存在")
+        session.delete(ext)
+        session.commit()
+        return {"success": True}
+    finally:
+        session.close()
+
+
+# -------------------- Push Configs --------------------
+
+@api_router.post("/rules/{rule_id}/push-configs", status_code=201)
+def add_push_config(rule_id: int, payload: PushConfigCreate, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        _load_rule(session, rule_id)
+        pc = PushConfig(
+            rule_id=rule_id,
+            push_channel=payload.push_channel.strip(),
+            enable_push_channel=payload.enable_push_channel,
+            media_send_mode=payload.media_send_mode if payload.media_send_mode in ("Single", "Multiple") else "Single",
+        )
+        session.add(pc)
+        session.commit()
+        return {
+            "id": pc.id,
+            "push_channel": pc.push_channel,
+            "enable_push_channel": bool(pc.enable_push_channel),
+            "media_send_mode": pc.media_send_mode,
+        }
+    finally:
+        session.close()
+
+
+@api_router.patch("/rules/{rule_id}/push-configs/{push_id}")
+def update_push_config(rule_id: int, push_id: int, payload: PushConfigUpdate, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        pc = session.query(PushConfig).filter(PushConfig.id == push_id, PushConfig.rule_id == rule_id).first()
+        if not pc:
+            raise HTTPException(status_code=404, detail="推送配置不存在")
+        if payload.push_channel is not None:
+            pc.push_channel = payload.push_channel.strip()
+        if payload.enable_push_channel is not None:
+            pc.enable_push_channel = payload.enable_push_channel
+        if payload.media_send_mode in ("Single", "Multiple"):
+            pc.media_send_mode = payload.media_send_mode
+        session.commit()
+        return {
+            "id": pc.id,
+            "push_channel": pc.push_channel,
+            "enable_push_channel": bool(pc.enable_push_channel),
+            "media_send_mode": pc.media_send_mode,
+        }
+    finally:
+        session.close()
+
+
+@api_router.delete("/rules/{rule_id}/push-configs/{push_id}")
+def delete_push_config(rule_id: int, push_id: int, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        pc = session.query(PushConfig).filter(PushConfig.id == push_id, PushConfig.rule_id == rule_id).first()
+        if not pc:
+            raise HTTPException(status_code=404, detail="推送配置不存在")
+        session.delete(pc)
+        session.commit()
+        return {"success": True}
+    finally:
+        session.close()
+
+
+# -------------------- Rule Syncs --------------------
+
+@api_router.post("/rules/{rule_id}/syncs", status_code=201)
+def add_rule_sync(rule_id: int, payload: RuleSyncCreate, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        if payload.sync_rule_id == rule_id:
+            raise HTTPException(status_code=400, detail="不能将规则同步到自身")
+        _load_rule(session, rule_id)
+        _load_rule(session, payload.sync_rule_id)
+        exists = (
+            session.query(RuleSync)
+            .filter(RuleSync.rule_id == rule_id, RuleSync.sync_rule_id == payload.sync_rule_id)
+            .first()
+        )
+        if exists:
+            raise HTTPException(status_code=409, detail="该同步目标已存在")
+        sync_row = RuleSync(rule_id=rule_id, sync_rule_id=payload.sync_rule_id)
+        session.add(sync_row)
+        session.commit()
+        return {"id": sync_row.id, "sync_rule_id": sync_row.sync_rule_id}
+    finally:
+        session.close()
+
+
+@api_router.delete("/rules/{rule_id}/syncs/{sync_id}")
+def delete_rule_sync(rule_id: int, sync_id: int, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        row = session.query(RuleSync).filter(RuleSync.id == sync_id, RuleSync.rule_id == rule_id).first()
+        if not row:
+            raise HTTPException(status_code=404, detail="同步记录不存在")
+        session.delete(row)
+        session.commit()
+        return {"success": True}
+    finally:
+        session.close()
+
+
+# -------------------- RSS Config --------------------
+
+@api_router.put("/rules/{rule_id}/rss-config")
+def update_rss_config(rule_id: int, payload: RSSConfigUpdate, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        _load_rule(session, rule_id)
+        rc = session.query(RSSConfig).filter(RSSConfig.rule_id == rule_id).first()
+        if not rc:
+            rc = RSSConfig(rule_id=rule_id)
+            session.add(rc)
+        for field, value in payload.model_dump(exclude_unset=True).items():
+            setattr(rc, field, value)
+        session.commit()
+        return serialize_rule_detail(_load_rule(session, rule_id))["rss_config"]
+    finally:
+        session.close()
+
+
+# -------------------- Export / Import --------------------
+
+@api_router.get("/export")
+def export_backup(user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        chats = session.query(Chat).order_by(Chat.id.asc()).all()
+        rules = (
+            session.query(ForwardRule)
+            .options(
+                joinedload(ForwardRule.source_chat),
+                joinedload(ForwardRule.target_chat),
+                joinedload(ForwardRule.keywords),
+                joinedload(ForwardRule.replace_rules),
+                joinedload(ForwardRule.media_types),
+                joinedload(ForwardRule.media_extensions),
+                joinedload(ForwardRule.push_config),
+                joinedload(ForwardRule.rule_syncs),
+                joinedload(ForwardRule.rss_config),
+            )
+            .order_by(ForwardRule.id.asc())
+            .all()
+        )
+        return {
+            "exported_at": datetime.utcnow().isoformat() + "Z",
+            "version": VERSION,
+            "chats": [serialize_chat(c) for c in chats],
+            "rules": [serialize_rule_detail(r) for r in rules],
+        }
+    finally:
+        session.close()
+
+
+@api_router.post("/import")
+def import_backup(payload: Dict[str, Any], user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        chats_created = 0
+        rules_created = 0
+        rules_skipped = 0
+
+        for c in payload.get("chats", []):
+            tid = str(c.get("telegram_chat_id", "")).strip()
+            if not tid:
+                continue
+            if not session.query(Chat).filter(Chat.telegram_chat_id == tid).first():
+                session.add(Chat(telegram_chat_id=tid, name=c.get("name") or tid))
+                chats_created += 1
+        session.flush()
+
+        for r in payload.get("rules", []):
+            src_info = r.get("source_chat") or {}
+            dst_info = r.get("target_chat") or {}
+            src_tid = str(src_info.get("telegram_chat_id", "")).strip()
+            dst_tid = str(dst_info.get("telegram_chat_id", "")).strip()
+            if not src_tid or not dst_tid:
+                rules_skipped += 1
+                continue
+            src = _resolve_or_create_chat(session, None, src_tid, src_info.get("name"))
+            dst = _resolve_or_create_chat(session, None, dst_tid, dst_info.get("name"))
+            if (
+                session.query(ForwardRule)
+                .filter(ForwardRule.source_chat_id == src.id, ForwardRule.target_chat_id == dst.id)
+                .first()
+            ):
+                rules_skipped += 1
+                continue
+
+            new_rule = ForwardRule(source_chat_id=src.id, target_chat_id=dst.id)
+            for key in BOOLEAN_RULE_FIELDS:
+                if key in r:
+                    setattr(new_rule, key, bool(r[key]))
+            for key in STRING_RULE_FIELDS:
+                if key in r and r[key] is not None:
+                    setattr(new_rule, key, str(r[key]))
+            if "ai_filter_categories" in r:
+                cats = r["ai_filter_categories"]
+                new_rule.ai_filter_categories = ",".join(cats) if isinstance(cats, list) else str(cats)
+            for key in ("max_media_size", "delay_seconds", "ai_filter_threshold", "dedup_window_minutes"):
+                if key in r and r[key] is not None:
+                    setattr(new_rule, key, int(r[key]))
+            for key, enum_cls in ENUM_RULE_FIELDS.items():
+                if key in r and r[key] is not None:
+                    setattr(new_rule, key, _parse_enum(enum_cls, r[key]))
+            session.add(new_rule)
+            session.flush()
+
+            for kw in r.get("keywords", []):
+                if kw.get("keyword"):
+                    session.add(
+                        Keyword(
+                            rule_id=new_rule.id,
+                            keyword=kw["keyword"],
+                            is_regex=bool(kw.get("is_regex", False)),
+                            is_blacklist=bool(kw.get("is_blacklist", True)),
+                        )
+                    )
+            for rep in r.get("replace_rules", []):
+                if rep.get("pattern"):
+                    session.add(
+                        ReplaceRule(
+                            rule_id=new_rule.id,
+                            pattern=rep["pattern"],
+                            content=rep.get("content", ""),
+                        )
+                    )
+            mt = r.get("media_types") or {}
+            session.add(
+                MediaTypes(
+                    rule_id=new_rule.id,
+                    photo=bool(mt.get("photo", False)),
+                    document=bool(mt.get("document", False)),
+                    video=bool(mt.get("video", False)),
+                    audio=bool(mt.get("audio", False)),
+                    voice=bool(mt.get("voice", False)),
+                )
+            )
+            for ext in r.get("media_extensions", []):
+                val = ext.get("extension") if isinstance(ext, dict) else str(ext)
+                if val:
+                    session.add(MediaExtensions(rule_id=new_rule.id, extension=val.strip().lstrip(".").lower()))
+            for pc in r.get("push_configs", []):
+                if pc.get("push_channel"):
+                    session.add(
+                        PushConfig(
+                            rule_id=new_rule.id,
+                            push_channel=pc["push_channel"],
+                            enable_push_channel=bool(pc.get("enable_push_channel", True)),
+                            media_send_mode=pc.get("media_send_mode", "Single"),
+                        )
+                    )
+            rules_created += 1
+
+        session.commit()
+        return {
+            "success": True,
+            "chats_created": chats_created,
+            "rules_created": rules_created,
+            "rules_skipped": rules_skipped,
+        }
+    finally:
+        session.close()

@@ -2,6 +2,8 @@ import logging
 from filters.filter_chain import FilterChain
 from filters.keyword_filter import KeywordFilter
 from filters.replace_filter import ReplaceFilter
+from filters.dedup_filter import DedupFilter
+from filters.ai_moderation_filter import AIModerationFilter
 from filters.ai_filter import AIFilter
 from filters.info_filter import InfoFilter
 from filters.media_filter import MediaFilter
@@ -46,8 +48,14 @@ async def process_forward_rule(client, event, chat_id, rule):
     # 添加替换过滤器
     filter_chain.add_filter(ReplaceFilter())
 
+    # 添加智能去重过滤器（如启用去重，在重复消息时提前中断）
+    filter_chain.add_filter(DedupFilter())
+
     # 添加媒体过滤器（处理媒体内容）
     filter_chain.add_filter(MediaFilter())
+
+    # 添加AI内容审查与智能过滤过滤器（在AI改写之前拦截违规/广告/低质消息，节省token）
+    filter_chain.add_filter(AIModerationFilter())
     
     # 添加AI处理过滤器（如果启用了AI处理后的关键字检查，可能会中断处理链）
     filter_chain.add_filter(AIFilter())

@@ -1,0 +1,467 @@
+import React, { useCallback, useEffect, useState } from 'react'
+import {
+  Activity,
+  ChevronRight,
+  ExternalLink,
+  FlaskConical,
+  GitFork,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Plus,
+  Send,
+  Shield,
+  ShieldAlert,
+  X,
+} from 'lucide-react'
+import { api } from './api'
+import { AuditLogsView } from './components/AuditLogsView'
+import { AuthView } from './components/AuthView'
+import { ChatsView } from './components/ChatsView'
+import { OverviewView } from './components/OverviewView'
+import { RuleEditor } from './components/RuleEditor'
+import { RulesView } from './components/RulesView'
+import { SandboxView } from './components/SandboxView'
+import { SettingsView } from './components/SettingsView'
+import { SystemView } from './components/SystemView'
+import type { AuthStatus, ChatItem, MetaData, OverviewData, RuleSummary } from './types'
+
+type PageKey = 'overview' | 'rules' | 'audit' | 'sandbox' | 'chats' | 'system' | 'settings'
+
+const PAGE_LABELS: Record<PageKey, string> = {
+  overview: '运行概览',
+  rules: '转发规则',
+  audit: 'AI 审查日志',
+  sandbox: '规则沙盒',
+  chats: '聊天管理',
+  system: 'AI 与监控',
+  settings: '备份与安全',
+}
+
+export default function App() {
+  const [auth, setAuth] = useState<AuthStatus | null>(null)
+  const [page, setPage] = useState<PageKey>('overview')
+  const [auditFilter, setAuditFilter] = useState<string>('all')
+  const [editingRuleId, setEditingRuleId] = useState<number | null>(null)
+  const [showCreateModal, setShowCreateModal] = useState(false)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+
+  const [overview, setOverview] = useState<OverviewData | null>(null)
+  const [rules, setRules] = useState<RuleSummary[]>([])
+  const [chats, setChats] = useState<ChatItem[]>([])
+  const [meta, setMeta] = useState<MetaData | null>(null)
+
+  const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null)
+
+  const notify = useCallback((msg: string, type: 'success' | 'error' = 'success') => {
+    setToast({ msg, type })
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.msg === msg ? null : prev))
+    }, 3500)
+  }, [])
+
+  const loadAuth = useCallback(async () => {
+    try {
+      const status = await api.getAuthStatus()
+      setAuth(status)
+    } catch {
+      setAuth({ initialized: true, authenticated: false, username: null, version: '' })
+    }
+  }, [])
+
+  const loadWorkspaceData = useCallback(async () => {
+    try {
+      const [ov, rl, ch, mt] = await Promise.all([
+        api.getOverview(),
+        api.listRules(),
+        api.listChats(),
+        api.getMeta(),
+      ])
+      setOverview(ov)
+      setRules(rl)
+      setChats(ch)
+      setMeta(mt)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '加载数据失败', 'error')
+    }
+  }, [notify])
+
+  useEffect(() => {
+    loadAuth()
+  }, [loadAuth])
+
+  useEffect(() => {
+    if (auth?.authenticated) {
+      loadWorkspaceData()
+    }
+  }, [auth?.authenticated, loadWorkspaceData])
+
+  const handleLogout = async () => {
+    await api.logout()
+    setAuth((prev) => (prev ? { ...prev, authenticated: false, username: null } : prev))
+    setEditingRuleId(null)
+  }
+
+  if (!auth) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-sm text-slate-500">
+        正在连接控制台...
+      </div>
+    )
+  }
+
+  if (!auth.authenticated) {
+    return (
+      <AuthView
+        initialized={auth.initialized}
+        version={auth.version}
+        onAuthenticated={(username) =>
+          setAuth({ ...auth, initialized: true, authenticated: true, username })
+        }
+      />
+    )
+  }
+
+  const pendingReviews = overview?.audit?.pending_review || 0
+  const sessionReady = Boolean(
+    overview?.sessions?.user_session?.exists || overview?.sessions?.bot_session?.exists,
+  )
+
+  const navItems: Array<{
+    key: PageKey
+    label: string
+    icon: React.ComponentType<{ className?: string }>
+    badge?: number
+    badgeCls?: string
+  }> = [
+    { key: 'overview', label: '运行概览', icon: LayoutDashboard },
+    {
+      key: 'rules',
+      label: '转发规则',
+      icon: GitFork,
+      badge: rules.length > 0 ? rules.length : undefined,
+      badgeCls: 'bg-slate-100 text-slate-600',
+    },
+    {
+      key: 'audit',
+      label: 'AI 审查日志',
+      icon: ShieldAlert,
+      badge: pendingReviews > 0 ? pendingReviews : undefined,
+      badgeCls: 'bg-violet-600 text-white',
+    },
+    { key: 'sandbox', label: '规则沙盒', icon: FlaskConical },
+    { key: 'chats', label: '聊天管理', icon: MessageSquare },
+    { key: 'system', label: 'AI 与监控', icon: Activity },
+    { key: 'settings', label: '备份与安全', icon: Shield },
+  ]
+
+  const navigate = (target: PageKey) => {
+    if (target === 'audit' && page !== 'audit') {
+      setAuditFilter('all')
+    }
+    setPage(target)
+    setEditingRuleId(null)
+    setMobileMenuOpen(false)
+  }
+
+  const openAuditWithFilter = (filter = 'all') => {
+    setAuditFilter(filter)
+    setPage('audit')
+    setEditingRuleId(null)
+    setMobileMenuOpen(false)
+  }
+
+  const openRule = (id: number) => {
+    setPage('rules')
+    setEditingRuleId(id)
+    setMobileMenuOpen(false)
+  }
+
+  const openCreateFromAnywhere = () => {
+    setPage('rules')
+    setEditingRuleId(null)
+    setShowCreateModal(true)
+    setMobileMenuOpen(false)
+  }
+
+  return (
+    <div className="min-h-screen flex bg-[#f6f8fa]">
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex md:flex-col w-60 bg-white border-r border-slate-200 shrink-0 sticky top-0 h-screen">
+        <div className="h-16 px-5 flex items-center gap-2.5 border-b border-slate-100">
+          <div className="w-8 h-8 rounded-lg bg-sky-600 text-white flex items-center justify-center shadow-sm">
+            <Send className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-sm font-bold tracking-tight text-slate-900 truncate">
+              TelegramForwarder
+            </div>
+            <div className="text-[11px] text-slate-400">Web Console · v{auth.version || '1.0'}</div>
+          </div>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          {navItems.map((item) => {
+            const Icon = item.icon
+            const active = page === item.key
+            return (
+              <button
+                key={item.key}
+                onClick={() => navigate(item.key)}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                  active
+                    ? 'bg-sky-50 text-sky-700'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-sky-600' : 'text-slate-400'}`} />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.badge !== undefined && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[11px] font-semibold tabular-nums ${
+                      item.badgeCls || 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+
+          <div className="pt-3 mt-3 border-t border-slate-100">
+            <a
+              href="/rss/dashboard"
+              target="_blank"
+              rel="noreferrer"
+              className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-slate-500 hover:bg-slate-50 hover:text-slate-800 transition"
+            >
+              <span>经典 RSS 后台</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        </nav>
+
+        <div className="p-3 border-t border-slate-100 flex items-center justify-between">
+          <div className="text-xs text-slate-500 truncate px-2">
+            管理员：<span className="font-medium text-slate-800">{auth.username}</span>
+          </div>
+          <button
+            onClick={handleLogout}
+            className="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition"
+            title="退出登录"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Desktop Top Status Bar */}
+        <header className="hidden md:flex h-14 bg-white/90 backdrop-blur border-b border-slate-200 px-8 items-center justify-between sticky top-0 z-20">
+          <div className="flex items-center gap-1.5 text-xs text-slate-500">
+            <span>控制台</span>
+            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+            <span className="font-semibold text-slate-800">{PAGE_LABELS[page]}</span>
+            {page === 'rules' && editingRuleId !== null && (
+              <>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                <span className="font-semibold text-sky-600 tabular-nums">规则 #{editingRuleId}</span>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={() => navigate('system')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition ${
+                sessionReady
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100/70'
+                  : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+              }`}
+              title="查看 Telegram 会话与系统监控"
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  sessionReady ? 'bg-emerald-500' : 'bg-amber-400'
+                }`}
+              />
+              {sessionReady ? 'TG 会话就绪' : '未检测到会话'}
+            </button>
+
+            {pendingReviews > 0 && (
+              <button
+                onClick={() => openAuditWithFilter('pending_review')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-50 border border-violet-200 text-violet-700 hover:bg-violet-100 text-xs font-medium transition"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                待审核 {pendingReviews}
+              </button>
+            )}
+
+            <button
+              onClick={openCreateFromAnywhere}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium shadow-xs transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              新建规则
+            </button>
+          </div>
+        </header>
+
+        {/* Mobile Header */}
+        <header className="md:hidden h-14 bg-white border-b border-slate-200 px-4 flex items-center justify-between sticky top-0 z-20">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg bg-sky-600 text-white flex items-center justify-center">
+              <Send className="w-3.5 h-3.5" />
+            </div>
+            <span className="text-sm font-bold text-slate-900">TelegramForwarder</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {pendingReviews > 0 && (
+              <button
+                onClick={() => openAuditWithFilter('pending_review')}
+                className="px-2 py-1 rounded-lg bg-violet-100 text-violet-700 text-xs font-semibold tabular-nums"
+              >
+                待审 {pendingReviews}
+              </button>
+            )}
+            <button
+              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              className="p-2 rounded-lg text-slate-600 hover:bg-slate-100"
+              aria-label="打开菜单"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+          </div>
+        </header>
+
+        {mobileMenuOpen && (
+          <div className="md:hidden bg-white border-b border-slate-200 px-3 py-2 space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon
+              return (
+                <button
+                  key={item.key}
+                  onClick={() => navigate(item.key)}
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium ${
+                    page === item.key ? 'bg-sky-50 text-sky-700' : 'text-slate-600'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="w-4 h-4" />
+                    {item.label}
+                  </span>
+                  {item.badge !== undefined && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[11px] font-semibold tabular-nums ${
+                        item.badgeCls || 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+            <button
+              onClick={handleLogout}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm text-rose-600"
+            >
+              <LogOut className="w-4 h-4" />
+              退出登录
+            </button>
+          </div>
+        )}
+
+        <main className="flex-1 p-4 sm:p-5 md:p-8 max-w-6xl w-full mx-auto">
+          {page === 'overview' && (
+            <OverviewView
+              overview={overview}
+              onOpenRule={openRule}
+              onGoRules={() => navigate('rules')}
+              onGoAudit={openAuditWithFilter}
+              onGoSandbox={() => navigate('sandbox')}
+              onGoSystem={() => navigate('system')}
+              onCreateRule={openCreateFromAnywhere}
+            />
+          )}
+
+          {page === 'rules' && editingRuleId === null && (
+            <RulesView
+              rules={rules}
+              chats={chats}
+              meta={meta}
+              showCreateModal={showCreateModal}
+              onOpenCreateModal={() => setShowCreateModal(true)}
+              onCloseCreateModal={() => setShowCreateModal(false)}
+              onSelectRule={openRule}
+              onRefresh={loadWorkspaceData}
+              notify={notify}
+            />
+          )}
+
+          {page === 'rules' && editingRuleId !== null && (
+            <RuleEditor
+              ruleId={editingRuleId}
+              allRules={rules}
+              chats={chats}
+              meta={meta}
+              onBack={() => setEditingRuleId(null)}
+              onRefreshList={loadWorkspaceData}
+              notify={notify}
+            />
+          )}
+
+          {page === 'audit' && (
+            <AuditLogsView
+              key={auditFilter}
+              initialFilter={auditFilter}
+              onRefreshOverview={loadWorkspaceData}
+              notify={notify}
+            />
+          )}
+
+          {page === 'sandbox' && (
+            <SandboxView
+              rules={rules}
+              onRefreshOverview={loadWorkspaceData}
+              notify={notify}
+            />
+          )}
+
+          {page === 'chats' && (
+            <ChatsView chats={chats} onRefresh={loadWorkspaceData} notify={notify} />
+          )}
+
+          {page === 'system' && <SystemView notify={notify} />}
+
+          {page === 'settings' && (
+            <SettingsView
+              username={auth.username || 'admin'}
+              onRefreshAll={loadWorkspaceData}
+              notify={notify}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Toast */}
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium border ${
+            toast.type === 'error'
+              ? 'bg-rose-600 text-white border-rose-700'
+              : 'bg-slate-900 text-white border-slate-800'
+          }`}
+        >
+          {toast.msg}
+        </div>
+      )}
+    </div>
+  )
+}

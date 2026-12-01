@@ -107,25 +107,27 @@ async def start_clients():
         chat_updater = ChatUpdater(user_client)
         await chat_updater.start()
 
-        # 如果启用了 RSS 服务
-        if os.getenv('RSS_ENABLED', '').lower() == 'true':
+        # 启动 Web 管理面板 / RSS 服务（默认开启 WEB_ENABLED=true）
+        web_enabled = os.getenv('WEB_ENABLED', 'true').lower() == 'true'
+        rss_enabled = os.getenv('RSS_ENABLED', '').lower() == 'true'
+        if web_enabled or rss_enabled:
             try:
-                rss_host = os.getenv('RSS_HOST', '0.0.0.0')
-                rss_port = int(os.getenv('RSS_PORT', '8000'))
-                logger.info(f"正在启动 RSS 服务 (host={rss_host}, port={rss_port})")
+                web_host = os.getenv('WEB_HOST', os.getenv('RSS_HOST', '0.0.0.0'))
+                web_port = int(os.getenv('WEB_PORT', os.getenv('RSS_PORT', '8000')))
+                logger.info(f"正在启动 Web 管理面板服务 (host={web_host}, port={web_port})")
                 
-                # 在新进程中启动 RSS 服务
+                # 在新进程中启动 Web/RSS 服务
                 rss_process = multiprocessing.Process(
                     target=run_rss_server,
-                    args=(rss_host, rss_port)
+                    args=(web_host, web_port)
                 )
                 rss_process.start()
-                logger.info("RSS 服务启动成功")
+                logger.info("Web 管理面板服务启动成功")
             except Exception as e:
-                logger.error(f"启动 RSS 服务失败: {str(e)}")
+                logger.error(f"启动 Web 管理面板服务失败: {str(e)}")
                 logger.exception(e)
         else:
-            logger.info("RSS 服务未启用")
+            logger.info("Web 管理面板与 RSS 服务未启用")
 
         # 发送欢迎消息
         await send_welcome_message(bot_client)

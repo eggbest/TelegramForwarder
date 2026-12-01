@@ -51,3 +51,8 @@ Dockerfile
 docker-compose.yml
 .github
 .gitattributes
+
+# Web UI build artifacts & node_modules
+web-ui/node_modules
+web/dist
+db/.web_secret

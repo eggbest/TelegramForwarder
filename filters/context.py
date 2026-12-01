@@ -63,6 +63,13 @@ class MessageContext:
         
         # 评论区链接
         self.comment_link = None
+
+        # 审计日志与AI审查上下文
+        self.audit_status = None
+        self.audit_stage = None
+        self.ai_score = None
+        self.ai_category = None
+        self.ai_reason = None
         
     def clone(self):
         """创建上下文的副本"""
