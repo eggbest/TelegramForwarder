@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import QRCode from 'qrcode'
 import {
   Check,
   Copy,
@@ -6,6 +7,8 @@ import {
   FileText,
   Image as ImageIcon,
   Link2,
+  MessageCircle,
+  QrCode,
   Send,
   Share2,
   X,
@@ -148,7 +151,6 @@ function drawCanvasLogo(
   drawRoundedRect(ctx, 2.75, 2.75, 58.5, 58.5, 15.25)
   ctx.stroke()
 
-  // Upper ivory dispatch fold
   ctx.beginPath()
   ctx.moveTo(16, 27.5)
   ctx.lineTo(47.5, 16.5)
@@ -157,7 +159,6 @@ function drawCanvasLogo(
   ctx.fillStyle = p.logoWingTop
   ctx.fill()
 
-  // Lower warm gold prism fold
   const foldGrad = ctx.createLinearGradient(20, 30, 50, 50)
   foldGrad.addColorStop(0, p.logoAccentStart)
   foldGrad.addColorStop(1, p.logoAccentEnd)
@@ -169,7 +170,6 @@ function drawCanvasLogo(
   ctx.fillStyle = foldGrad
   ctx.fill()
 
-  // Signal wave arc
   ctx.beginPath()
   ctx.moveTo(40.5, 41.5)
   ctx.bezierCurveTo(43.2, 40.3, 45.4, 38.1, 46.6, 35.4)
@@ -178,7 +178,6 @@ function drawCanvasLogo(
   ctx.lineCap = 'round'
   ctx.stroke()
 
-  // Colophon dot
   ctx.beginPath()
   ctx.arc(46.5, 45.5, 2.2, 0, Math.PI * 2)
   ctx.fillStyle = p.logoArc
@@ -256,12 +255,28 @@ function formatEditorialDateCn(dateStr: string): string {
   return `${y} 年 ${m} 月 ${d} 日 · ${weekdays[dt.getDay()]}`
 }
 
-function renderShareCardCanvas(
+async function createQrCanvas(url: string, sizePx: number): Promise<HTMLCanvasElement> {
+  const qrCanvas = document.createElement('canvas')
+  await QRCode.toCanvas(qrCanvas, url, {
+    width: sizePx,
+    margin: 1,
+    errorCorrectionLevel: 'M',
+    color: {
+      dark: '#161614',
+      light: '#FFFFFF',
+    },
+  })
+  return qrCanvas
+}
+
+async function renderShareCardCanvas(
   target: ShareTarget,
   cardTheme: GalleryTheme,
   siteTitle: string,
   hostLabel: string,
-): HTMLCanvasElement {
+  shareUrl: string,
+  includeQr: boolean,
+): Promise<HTMLCanvasElement> {
   const p = CARD_PALETTES[cardTheme]
   const scale = 2
   const width = 560
@@ -275,8 +290,8 @@ function renderShareCardCanvas(
   const sansFont = '"Inter", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif'
   const serifFont = '"Newsreader", "Noto Serif SC", "Songti SC", Georgia, serif'
 
-  // Measure pass
   const probe = document.createElement('canvas').getContext('2d')!
+  const footerH = includeQr ? 92 : 62
 
   let bodyHeight = 0
   let postLines: string[] = []
@@ -292,7 +307,6 @@ function renderShareCardCanvas(
     postLines = wrapTextLines(probe, cleanBody, contentW, 18)
     const headerH = 56
     const bodyLinesH = postLines.reduce((acc, l) => acc + (l === '' ? 12 : 26), 0)
-    const footerH = 62
     bodyHeight = innerPadY + headerH + 22 + Math.max(bodyLinesH, 52) + 28 + footerH + innerPadY
   } else {
     probe.font = `600 24px ${serifFont}`
@@ -319,11 +333,12 @@ function renderShareCardCanvas(
         ? 26 +
           briefingHighlights.reduce((acc, item) => acc + item.summaryLines.length * 21 + 12, 0)
         : 0
-    const footerH = 62
     bodyHeight = innerPadY + mastheadH + 18 + titleH + leadH + hlH + 24 + footerH + innerPadY
   }
 
-  const totalH = Math.max(320, bodyHeight + outerPad * 2)
+  const qrCanvas = includeQr ? await createQrCanvas(shareUrl, 160) : null
+
+  const totalH = Math.max(340, bodyHeight + outerPad * 2)
   const canvas = document.createElement('canvas')
   canvas.width = width * scale
   canvas.height = totalH * scale
@@ -358,7 +373,6 @@ function renderShareCardCanvas(
   if (target.kind === 'post') {
     const item = target.item
 
-    // Header: Bespoke Logo + Channel Name + Timestamp
     drawCanvasLogo(ctx, left, y + 2, 36, p)
     ctx.font = `600 16px ${sansFont}`
     ctx.fillStyle = p.ink
@@ -372,13 +386,10 @@ function renderShareCardCanvas(
     ctx.fillText(metaStr, left + 48, y + 24, contentW - 52)
 
     y += 54
-
-    // Subtle hairline separator
     ctx.fillStyle = p.border
     ctx.fillRect(left, y, contentW, 1)
     y += 22
 
-    // Body prose
     ctx.font = `400 15.5px ${sansFont}`
     ctx.fillStyle = p.ink
     for (const line of postLines) {
@@ -389,33 +400,9 @@ function renderShareCardCanvas(
         y += 26
       }
     }
-
-    // Footer Colophon pinned near bottom
-    const footerY = cardY + cardH - innerPadY - 40
-    ctx.fillStyle = p.border
-    ctx.fillRect(left, footerY - 16, contentW, 1)
-
-    ctx.font = `600 14px ${serifFont}`
-    ctx.fillStyle = p.ink
-    ctx.fillText(siteTitle, left, footerY)
-
-    ctx.font = `400 12px ${sansFont}`
-    ctx.fillStyle = p.faint
-    ctx.fillText(`实时频道信息流 · ${hostLabel}`, left, footerY + 21)
-
-    // Right accent badge
-    const badgeText = '扫码或访问直达'
-    ctx.font = `500 11.5px ${sansFont}`
-    const tw = ctx.measureText(badgeText).width
-    drawRoundedRect(ctx, left + contentW - tw - 20, footerY + 6, tw + 20, 26, 13)
-    ctx.fillStyle = p.subtleBg
-    ctx.fill()
-    ctx.fillStyle = p.accent
-    ctx.fillText(badgeText, left + contentW - tw - 10, footerY + 13)
   } else {
     const b = target.briefing
 
-    // Double-rule broadsheet masthead
     ctx.fillStyle = p.ruleStrong
     ctx.fillRect(left, y, contentW, 2)
     y += 12
@@ -435,7 +422,6 @@ function renderShareCardCanvas(
     ctx.fillRect(left, y, contentW, 1)
     y += 22
 
-    // Headline
     ctx.font = `600 24px ${serifFont}`
     ctx.fillStyle = p.ink
     for (const line of briefingTitleLines) {
@@ -443,7 +429,6 @@ function renderShareCardCanvas(
       y += 33
     }
 
-    // Lead
     if (briefingLeadLines.length > 0) {
       y += 10
       ctx.font = `400 14.5px ${sansFont}`
@@ -454,7 +439,6 @@ function renderShareCardCanvas(
       }
     }
 
-    // Core Highlights
     if (briefingHighlights.length > 0) {
       y += 18
       ctx.fillStyle = p.border
@@ -475,29 +459,63 @@ function renderShareCardCanvas(
         y += 10
       })
     }
+  }
 
-    // Footer Colophon
-    const footerY = cardY + cardH - innerPadY - 40
-    ctx.fillStyle = p.border
-    ctx.fillRect(left, footerY - 16, contentW, 1)
+  // Unified Editorial Footer Colophon with Real Scannable QR Code
+  const footerTop = cardY + cardH - innerPadY - (includeQr ? 72 : 42)
+  ctx.fillStyle = p.border
+  ctx.fillRect(left, footerTop - 16, contentW, 1)
 
-    drawCanvasLogo(ctx, left, footerY + 2, 34, p)
-    ctx.font = `600 13.5px ${sansFont}`
+  if (target.kind === 'briefing') {
+    drawCanvasLogo(ctx, left, footerTop + (includeQr ? 14 : 2), 34, p)
+    ctx.font = `600 14px ${serifFont}`
     ctx.fillStyle = p.ink
-    ctx.fillText(siteTitle, left + 44, footerY + 2)
+    ctx.fillText(siteTitle, left + 44, footerTop + (includeQr ? 12 : 2))
 
     ctx.font = `400 12px ${sansFont}`
     ctx.fillStyle = p.faint
     ctx.fillText(
-      `涵盖 ${b.source_count} 个频道 · ${b.message_count} 条动态`,
+      `涵盖 ${target.briefing.source_count} 个频道 · ${target.briefing.message_count} 条动态`,
       left + 44,
-      footerY + 21,
+      footerTop + (includeQr ? 32 : 21),
     )
+    if (includeQr) {
+      ctx.font = `400 11.5px ${sansFont}`
+      ctx.fillStyle = p.muted
+      ctx.fillText(`长按识别二维码阅读完整简报 · ${hostLabel}`, left + 44, footerTop + 51)
+    }
+  } else {
+    ctx.font = `600 15px ${serifFont}`
+    ctx.fillStyle = p.ink
+    ctx.fillText(siteTitle, left, footerTop + (includeQr ? 12 : 2))
 
+    ctx.font = `400 12px ${sansFont}`
+    ctx.fillStyle = p.faint
+    ctx.fillText(`实时频道信息流 · ${hostLabel}`, left, footerTop + (includeQr ? 33 : 22))
+
+    if (includeQr) {
+      ctx.font = `400 11.5px ${sansFont}`
+      ctx.fillStyle = p.muted
+      ctx.fillText('微信 / QQ 长按识别二维码，直达全文精排', left, footerTop + 52)
+    }
+  }
+
+  if (includeQr && qrCanvas) {
+    const qrBoxSize = 72
+    const qrX = left + contentW - qrBoxSize
+    const qrY = footerTop - 2
+    drawRoundedRect(ctx, qrX, qrY, qrBoxSize, qrBoxSize, 10)
+    ctx.fillStyle = '#FFFFFF'
+    ctx.fill()
+    ctx.lineWidth = 1
+    ctx.strokeStyle = p.border
+    ctx.stroke()
+    ctx.drawImage(qrCanvas, qrX + 4, qrY + 4, qrBoxSize - 8, qrBoxSize - 8)
+  } else {
     ctx.font = `500 12px ${sansFont}`
     ctx.fillStyle = p.accent
     const hw = ctx.measureText(hostLabel).width
-    ctx.fillText(hostLabel, left + contentW - hw, footerY + 12)
+    ctx.fillText(hostLabel, left + contentW - hw, footerTop + 12)
   }
 
   return canvas
@@ -511,6 +529,9 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
   notify,
 }) => {
   const [cardTheme, setCardTheme] = useState<GalleryTheme>(initialTheme)
+  const [includeQr, setIncludeQr] = useState(true)
+  const [qrDataUrl, setQrDataUrl] = useState<string>('')
+  const [showWechatPanel, setShowWechatPanel] = useState(false)
   const [copiedLink, setCopiedLink] = useState(false)
   const [copiedText, setCopiedText] = useState(false)
   const [copiedImg, setCopiedImg] = useState(false)
@@ -526,13 +547,40 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://news.eggbest.net'
   const hostLabel = typeof window !== 'undefined' ? window.location.host : 'news.eggbest.net'
+  const ogCoverUrl = `${origin}/og-cover.png`
 
+  const inAppEnv = useMemo(() => {
+    if (typeof navigator === 'undefined') return null
+    const ua = navigator.userAgent || ''
+    if (/MicroMessenger/i.test(ua)) return '微信'
+    if (/\bQQ\//i.test(ua) || /MQQBrowser/i.test(ua)) return 'QQ'
+    return null
+  }, [])
+
+  // Posts now share directly to the standalone full-article immersive reader page (/article/:id)
   const shareUrl = useMemo(() => {
     if (target.kind === 'post') {
-      return `${origin}/?post=${encodeURIComponent(target.item.id)}`
+      return `${origin}/article/${encodeURIComponent(target.item.id)}`
     }
     return `${origin}/briefing?date=${encodeURIComponent(target.briefing.briefing_date)}`
   }, [origin, target])
+
+  useEffect(() => {
+    let active = true
+    QRCode.toDataURL(shareUrl, {
+      width: 240,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#161614', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [shareUrl])
 
   const shareHeadline = useMemo(() => {
     if (target.kind === 'post') {
@@ -545,6 +593,18 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
     }
     return `【${siteTitle} 每日简报 · ${target.briefing.briefing_date}】${target.briefing.title}`
   }, [siteTitle, target])
+
+  const shareSummary = useMemo(() => {
+    if (target.kind === 'post') {
+      const clean =
+        stripTelegramMarkdown(target.item.content, { dropLinkFooter: true }) ||
+        stripTelegramMarkdown(target.item.content)
+      const single = clean.replace(/\s+/g, ' ').trim()
+      return single.length > 110 ? `${single.slice(0, 108)}…` : single
+    }
+    const lead = (target.briefing.lead || target.briefing.title).replace(/\s+/g, ' ').trim()
+    return lead.length > 110 ? `${lead.slice(0, 108)}…` : lead
+  }, [target])
 
   const formattedCopyText = useMemo(() => {
     if (target.kind === 'post') {
@@ -577,18 +637,18 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
     try {
       await navigator.clipboard.writeText(shareUrl)
       setCopiedLink(true)
-      notify('已复制分享直达链接')
+      notify('已复制分享直达链接，可直接粘贴到微信 / QQ 聊天')
       window.setTimeout(() => setCopiedLink(false), 1800)
     } catch {
       notify('复制失败，请手动选中链接复制', 'error')
     }
   }
 
-  const copyFormatted = async () => {
+  const copyFormatted = async (customNotice?: string) => {
     try {
       await navigator.clipboard.writeText(formattedCopyText)
       setCopiedText(true)
-      notify('已复制带来源的分享文案')
+      notify(customNotice || '已复制带链接的分享文案，可直接粘贴发给微信/QQ好友')
       window.setTimeout(() => setCopiedText(false), 1800)
     } catch {
       notify('复制失败，请检查剪贴板权限', 'error')
@@ -596,7 +656,14 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
   }
 
   const generateCanvasBlob = async (): Promise<Blob> => {
-    const canvas = renderShareCardCanvas(target, cardTheme, siteTitle, hostLabel)
+    const canvas = await renderShareCardCanvas(
+      target,
+      cardTheme,
+      siteTitle,
+      hostLabel,
+      shareUrl,
+      includeQr,
+    )
     return new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((blob) => {
         if (blob) resolve(blob)
@@ -621,7 +688,11 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
       a.click()
       a.remove()
       window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-      notify('高清分享卡片 PNG 已开始下载')
+      notify(
+        includeQr
+          ? '已保存带扫码二维码的高清海报，可直接发微信朋友圈 / QQ 群'
+          : '高清分享卡片 PNG 已开始下载',
+      )
     } catch (err) {
       notify(err instanceof Error ? err.message : '导出分享卡片失败', 'error')
     } finally {
@@ -638,7 +709,7 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
       const blob = await generateCanvasBlob()
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
       setCopiedImg(true)
-      notify('分享卡片图片已复制到剪贴板')
+      notify('海报图片已复制到剪贴板，可直接在微信 / QQ 聊天框按 Ctrl+V 发送')
       window.setTimeout(() => setCopiedImg(false), 1800)
     } catch (err) {
       notify(
@@ -655,16 +726,9 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
   const handleNativeShare = async () => {
     if (typeof navigator.share !== 'function') return
     try {
-      const postPlain =
-        target.kind === 'post'
-          ? (
-              stripTelegramMarkdown(target.item.content, { dropLinkFooter: true }) ||
-              stripTelegramMarkdown(target.item.content)
-            ).slice(0, 220)
-          : target.briefing.lead || shareHeadline
       await navigator.share({
         title: shareHeadline,
-        text: postPlain,
+        text: shareSummary,
         url: shareUrl,
       })
     } catch {
@@ -672,10 +736,32 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
     }
   }
 
-  const telegramShareHref = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareHeadline)}`
-  const xShareHref = `https://x.com/intent/tweet?text=${encodeURIComponent(shareHeadline)}&url=${encodeURIComponent(shareUrl)}`
-  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
+  // Domestic + International share URLs
+  const qqFriendHref = `https://connect.qq.com/widget/shareqq/index.html?url=${encodeURIComponent(
+    shareUrl,
+  )}&title=${encodeURIComponent(shareHeadline)}&summary=${encodeURIComponent(
+    shareSummary,
+  )}&site=${encodeURIComponent(siteTitle)}&pics=${encodeURIComponent(ogCoverUrl)}`
 
+  const qzoneHref = `https://sns.qzone.qq.com/cgi-bin/qzshare/cgi_qzshare_onekey?url=${encodeURIComponent(
+    shareUrl,
+  )}&title=${encodeURIComponent(shareHeadline)}&summary=${encodeURIComponent(
+    shareSummary,
+  )}&site=${encodeURIComponent(siteTitle)}&pics=${encodeURIComponent(ogCoverUrl)}`
+
+  const weiboHref = `https://service.weibo.com/share/share.php?url=${encodeURIComponent(
+    shareUrl,
+  )}&title=${encodeURIComponent(`${shareHeadline} ${shareSummary}`)}`
+
+  const telegramShareHref = `https://t.me/share/url?url=${encodeURIComponent(
+    shareUrl,
+  )}&text=${encodeURIComponent(shareHeadline)}`
+
+  const xShareHref = `https://x.com/intent/tweet?text=${encodeURIComponent(
+    shareHeadline,
+  )}&url=${encodeURIComponent(shareUrl)}`
+
+  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
   const previewPalette = CARD_PALETTES[cardTheme]
 
   return (
@@ -688,7 +774,7 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
         aria-modal="true"
         aria-label="分享内容与生成卡片"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[820px] max-h-[90vh] overflow-y-auto rounded-[24px] shadow-2xl"
+        className="w-full max-w-[860px] max-h-[90vh] overflow-y-auto rounded-[24px] shadow-2xl"
         style={{
           backgroundColor: 'var(--g-paper)',
           border: '1px solid var(--g-rule)',
@@ -706,7 +792,7 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
           <div className="flex items-center gap-2.5">
             <Share2 className="w-4 h-4" style={{ color: 'var(--g-accent)' }} />
             <h2 className="font-editorial text-[18px] font-semibold tracking-[-0.01em]">
-              {target.kind === 'post' ? '分享动态卡片' : '分享每日情报简报'}
+              {target.kind === 'post' ? '分享动态与海报卡片' : '分享每日情报简报'}
             </h2>
           </div>
           <button
@@ -720,16 +806,39 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
           </button>
         </div>
 
+        {/* In-App WeChat / QQ Browser Guided Banner */}
+        {inAppEnv && (
+          <div
+            className="mx-5 sm:mx-6 mt-4 px-4 py-2.5 rounded-xl text-[12.5px] leading-relaxed"
+            style={{
+              backgroundColor: 'var(--g-subtle)',
+              border: '1px solid var(--g-rule)',
+              color: 'var(--g-muted)',
+            }}
+          >
+            检测到您正在 <strong style={{ color: 'var(--g-ink)' }}>{inAppEnv}</strong>{' '}
+            内浏览：点击右上角 <strong style={{ color: 'var(--g-ink)' }}>「···」</strong>{' '}
+            可直接发送给好友或分享朋友圈；也可点击「下载 PNG」保存带二维码的海报发圈。
+          </div>
+        )}
+
         {/* Body Grid: Left Card Preview + Right Share Controls */}
-        <div className="p-5 sm:p-6 grid grid-cols-1 md:grid-cols-[minmax(0,1.12fr)_minmax(0,0.88fr)] gap-6 items-start">
-          {/* Left: Live Editorial Card Preview + Paper Tone Switcher */}
+        <div className="p-5 sm:p-6 grid grid-cols-1 md:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)] gap-6 items-start">
+          {/* Left: Live Editorial Card Preview + Paper Tone & QR Switcher */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[12.5px] font-medium" style={{ color: 'var(--g-muted)' }}>
-                高清分享卡片预览
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 text-[12.5px] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeQr}
+                  onChange={(e) => setIncludeQr(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-amber-700"
+                />
+                <span style={{ color: 'var(--g-muted)' }}>卡片附带扫码二维码</span>
+              </label>
+
               <div
-                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-full"
                 style={{ backgroundColor: 'var(--g-subtle)' }}
                 role="group"
                 aria-label="切换分享卡片纸张色调"
@@ -814,27 +923,49 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                     </div>
 
                     <div
-                      className="pt-3.5 flex items-center justify-between gap-2"
+                      className="pt-3.5 flex items-center justify-between gap-3"
                       style={{ borderTop: `1px solid ${previewPalette.border}` }}
                     >
-                      <div className="min-w-0">
-                        <div className="font-editorial text-[13.5px] font-semibold">{siteTitle}</div>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="font-editorial text-[14px] font-semibold">{siteTitle}</div>
                         <div
                           className="text-[11px] truncate"
                           style={{ color: previewPalette.faint }}
                         >
                           实时频道信息流 · {hostLabel}
                         </div>
+                        {includeQr && (
+                          <div
+                            className="text-[11px] truncate"
+                            style={{ color: previewPalette.muted }}
+                          >
+                            微信 / QQ 长按识别二维码读全文
+                          </div>
+                        )}
                       </div>
-                      <span
-                        className="px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0"
-                        style={{
-                          backgroundColor: previewPalette.subtleBg,
-                          color: previewPalette.accent,
-                        }}
-                      >
-                        PNG 2x 导出
-                      </span>
+
+                      {includeQr && qrDataUrl ? (
+                        <div
+                          className="w-[60px] h-[60px] p-1 rounded-lg bg-white shrink-0"
+                          style={{ border: `1px solid ${previewPalette.border}` }}
+                        >
+                          <img
+                            src={qrDataUrl}
+                            alt="扫码阅读全文二维码"
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+                      ) : (
+                        <span
+                          className="px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0"
+                          style={{
+                            backgroundColor: previewPalette.subtleBg,
+                            color: previewPalette.accent,
+                          }}
+                        >
+                          {hostLabel}
+                        </span>
+                      )}
                     </div>
                   </>
                 ) : (
@@ -849,10 +980,7 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                       <span className="font-editorial font-semibold">
                         {siteTitle} · 每日情报简报
                       </span>
-                      <span
-                        className="tabular-nums"
-                        style={{ color: previewPalette.muted }}
-                      >
+                      <span className="tabular-nums" style={{ color: previewPalette.muted }}>
                         {target.briefing.briefing_date}
                       </span>
                     </div>
@@ -895,13 +1023,13 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                     )}
 
                     <div
-                      className="pt-3 flex items-center justify-between gap-2"
+                      className="pt-3 flex items-center justify-between gap-3"
                       style={{ borderTop: `1px solid ${previewPalette.border}` }}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <BrandLogo size={28} variant={cardTheme} />
+                        <BrandLogo size={30} variant={cardTheme} />
                         <div className="min-w-0">
-                          <div className="text-[12.5px] font-semibold truncate">{siteTitle}</div>
+                          <div className="text-[13px] font-semibold truncate">{siteTitle}</div>
                           <div
                             className="text-[11px] tabular-nums truncate"
                             style={{ color: previewPalette.faint }}
@@ -909,14 +1037,36 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                             {target.briefing.source_count} 个频道 · {target.briefing.message_count}{' '}
                             条动态
                           </div>
+                          {includeQr && (
+                            <div
+                              className="text-[11px] truncate"
+                              style={{ color: previewPalette.muted }}
+                            >
+                              微信 / QQ 扫码阅读完整简报
+                            </div>
+                          )}
                         </div>
                       </div>
-                      <span
-                        className="text-[11px] font-medium shrink-0"
-                        style={{ color: previewPalette.accent }}
-                      >
-                        {hostLabel}
-                      </span>
+
+                      {includeQr && qrDataUrl ? (
+                        <div
+                          className="w-[60px] h-[60px] p-1 rounded-lg bg-white shrink-0"
+                          style={{ border: `1px solid ${previewPalette.border}` }}
+                        >
+                          <img
+                            src={qrDataUrl}
+                            alt="扫码阅读简报二维码"
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+                      ) : (
+                        <span
+                          className="text-[11px] font-medium shrink-0"
+                          style={{ color: previewPalette.accent }}
+                        >
+                          {hostLabel}
+                        </span>
+                      )}
                     </div>
                   </>
                 )}
@@ -924,12 +1074,12 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
             </div>
           </div>
 
-          {/* Right: Export & Distribution Actions */}
+          {/* Right: Export & Domestic/Global Distribution Actions */}
           <div className="space-y-5">
             {/* Primary Image Card Export */}
             <div className="space-y-2.5">
               <div className="text-[12.5px] font-medium" style={{ color: 'var(--g-muted)' }}>
-                导出分享卡片
+                高清分享海报（直接粘贴发微信 / QQ / 朋友圈）
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <button
@@ -943,7 +1093,7 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                   }}
                 >
                   <Download className="w-4 h-4" />
-                  <span>下载 PNG</span>
+                  <span>下载 PNG 海报</span>
                 </button>
                 <button
                   type="button"
@@ -961,15 +1111,122 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                   ) : (
                     <ImageIcon className="w-4 h-4" />
                   )}
-                  <span>{copiedImg ? '已复制图片' : '复制图片'}</span>
+                  <span>{copiedImg ? '已复制海报' : '复制海报图片'}</span>
                 </button>
               </div>
+            </div>
+
+            {/* Domestic Platforms: WeChat, QQ Friend, Qzone, Weibo */}
+            <div className="space-y-2.5">
+              <div className="text-[12.5px] font-medium" style={{ color: 'var(--g-muted)' }}>
+                分享到微信、QQ 与国内平台
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowWechatPanel((v) => !v)}
+                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-[13px] font-medium gallery-transition"
+                  style={{
+                    backgroundColor: showWechatPanel ? 'rgba(7, 193, 96, 0.14)' : 'var(--g-subtle)',
+                    color: showWechatPanel ? '#07a652' : 'var(--g-ink)',
+                    border: `1px solid ${showWechatPanel ? 'rgba(7, 193, 96, 0.45)' : 'var(--g-rule)'}`,
+                  }}
+                >
+                  <MessageCircle className="w-4 h-4 text-[#07C160]" />
+                  <span>微信 / 朋友圈</span>
+                </button>
+                <a
+                  href={qqFriendHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-[13px] font-medium gallery-transition hover:opacity-85"
+                  style={{
+                    backgroundColor: 'var(--g-subtle)',
+                    color: 'var(--g-ink)',
+                    border: '1px solid var(--g-rule)',
+                  }}
+                >
+                  <span className="w-2 h-2 rounded-full bg-[#12B7F5] shrink-0" />
+                  <span>分享给 QQ 好友</span>
+                </a>
+                <a
+                  href={qzoneHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-[13px] font-medium gallery-transition hover:opacity-85"
+                  style={{
+                    backgroundColor: 'var(--g-subtle)',
+                    color: 'var(--g-ink)',
+                    border: '1px solid var(--g-rule)',
+                  }}
+                >
+                  <span className="w-2 h-2 rounded-full bg-[#FECE00] shrink-0" />
+                  <span>分享到 QQ 空间</span>
+                </a>
+                <a
+                  href={weiboHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-[13px] font-medium gallery-transition hover:opacity-85"
+                  style={{
+                    backgroundColor: 'var(--g-subtle)',
+                    color: 'var(--g-ink)',
+                    border: '1px solid var(--g-rule)',
+                  }}
+                >
+                  <span className="w-2 h-2 rounded-full bg-[#E6162D] shrink-0" />
+                  <span>分享到微博</span>
+                </a>
+              </div>
+
+              {/* Expanded WeChat QR Scan & Moments Panel */}
+              {showWechatPanel && (
+                <div
+                  className="rounded-2xl p-4 flex flex-col sm:flex-row items-center gap-4"
+                  style={{
+                    backgroundColor: 'var(--g-subtle)',
+                    border: '1px solid var(--g-rule)',
+                  }}
+                >
+                  {qrDataUrl && (
+                    <div className="w-28 h-28 p-1.5 rounded-xl bg-white shrink-0 shadow-xs">
+                      <img
+                        src={qrDataUrl}
+                        alt="微信扫一扫分享二维码"
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                  )}
+                  <div className="space-y-2 text-center sm:text-left min-w-0 flex-1">
+                    <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold">
+                      <QrCode className="w-3.5 h-3.5 text-[#07C160]" />
+                      <span>微信扫一扫直接转发</span>
+                    </div>
+                    <p className="text-[12px] leading-relaxed" style={{ color: 'var(--g-muted)' }}>
+                      手机微信扫码即可打开本文并转发好友或朋友圈；电脑端也可直接点上方「复制海报图片」粘贴到微信聊天。
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => copyFormatted('已复制微信转发文案，粘贴到微信即可发送')}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[12px] font-medium"
+                      style={{
+                        backgroundColor: 'var(--g-paper)',
+                        border: '1px solid var(--g-rule)',
+                        color: 'var(--g-ink)',
+                      }}
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>复制微信转发文案</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Canonical Deep Link Box */}
             <div className="space-y-2">
               <div className="text-[12.5px] font-medium" style={{ color: 'var(--g-muted)' }}>
-                直达链接（支持 Telegram / X 富媒体预览）
+                直达链接（支持 QQ / 微信 / Telegram / X 卡片预览）
               </div>
               <div
                 className="flex items-center gap-2 p-1.5 pl-3 rounded-xl"
@@ -1004,17 +1261,17 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
               </div>
             </div>
 
-            {/* Quick Distribution Platforms */}
-            <div className="space-y-2.5">
+            {/* International & Copy Utilities */}
+            <div className="space-y-2">
               <div className="text-[12.5px] font-medium" style={{ color: 'var(--g-muted)' }}>
-                一键分发
+                其他平台与快捷复制
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-2 gap-2">
                 <a
                   href={telegramShareHref}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-[13px] font-medium gallery-transition hover:opacity-85"
+                  className="inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-[12.5px] font-medium gallery-transition hover:opacity-85"
                   style={{
                     backgroundColor: 'var(--g-subtle)',
                     color: 'var(--g-ink)',
@@ -1022,13 +1279,13 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                   }}
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>转发到 Telegram</span>
+                  <span>Telegram</span>
                 </a>
                 <a
                   href={xShareHref}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-[13px] font-medium gallery-transition hover:opacity-85"
+                  className="inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-[12.5px] font-medium gallery-transition hover:opacity-85"
                   style={{
                     backgroundColor: 'var(--g-subtle)',
                     color: 'var(--g-ink)',
@@ -1040,8 +1297,8 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                 </a>
                 <button
                   type="button"
-                  onClick={copyFormatted}
-                  className={`inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-[13px] font-medium gallery-transition hover:opacity-85 ${
+                  onClick={() => copyFormatted()}
+                  className={`inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-[12.5px] font-medium gallery-transition hover:opacity-85 ${
                     canNativeShare ? '' : 'col-span-2'
                   }`}
                   style={{
@@ -1055,13 +1312,13 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                   ) : (
                     <FileText className="w-3.5 h-3.5" />
                   )}
-                  <span>{copiedText ? '已复制分享文案' : '复制格式化文案'}</span>
+                  <span>{copiedText ? '已复制分享文案' : '复制带链接文案'}</span>
                 </button>
                 {canNativeShare && (
                   <button
                     type="button"
                     onClick={handleNativeShare}
-                    className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-[13px] font-medium gallery-transition hover:opacity-85"
+                    className="inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-[12.5px] font-medium gallery-transition hover:opacity-85"
                     style={{
                       backgroundColor: 'var(--g-subtle)',
                       color: 'var(--g-ink)',
@@ -1069,15 +1326,11 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                     }}
                   >
                     <Share2 className="w-3.5 h-3.5" />
-                    <span>系统分享</span>
+                    <span>系统原生分享</span>
                   </button>
                 )}
               </div>
             </div>
-
-            <p className="text-[12px] leading-relaxed" style={{ color: 'var(--g-faint)' }}>
-              分享直达链接会自动定位到该条动态或当期简报，并附带动态 OpenGraph 标题与摘要卡片。
-            </p>
           </div>
         </div>
       </div>

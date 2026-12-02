@@ -45,11 +45,17 @@ if (WEB_DIST_DIR / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(WEB_DIST_DIR / "assets")), name="web-assets")
 
 
+def _public_origin(request: Request) -> str:
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    scheme = forwarded_proto or request.url.scheme or "https"
+    forwarded_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    host = forwarded_host or request.headers.get("host") or request.url.netloc
+    return f"{scheme}://{host}" if host else ""
+
+
 def _render_spa_html(request: Request, is_briefing: bool = False, article_id: str | None = None):
     post_id = article_id or request.query_params.get("post")
     briefing_date = request.query_params.get("date")
-    if not post_id and not is_briefing:
-        return FileResponse(str(WEB_INDEX_FILE))
     try:
         raw_html = WEB_INDEX_FILE.read_text(encoding="utf-8")
         meta = get_public_og_metadata(
@@ -57,9 +63,15 @@ def _render_spa_html(request: Request, is_briefing: bool = False, article_id: st
             is_briefing=is_briefing,
             briefing_date=briefing_date,
         )
+        origin = _public_origin(request)
+        path_qs = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        full_url = f"{origin}{path_qs}" if origin else str(request.url)
+        cover_url = f"{origin}/og-cover.png" if origin else "/og-cover.png"
+
         safe_title = html.escape(meta["title"], quote=True)
         safe_desc = html.escape(meta["description"], quote=True)
-        safe_url = html.escape(str(request.url), quote=True)
+        safe_url = html.escape(full_url, quote=True)
+        safe_cover = html.escape(cover_url, quote=True)
 
         rendered = re.sub(
             r"<title>.*?</title>",
@@ -75,6 +87,24 @@ def _render_spa_html(request: Request, is_briefing: bool = False, article_id: st
             count=1,
         )
         rendered = re.sub(
+            r'<meta\s+itemprop="name"\s+content="[^"]*"\s*/?>',
+            lambda _: f'<meta itemprop="name" content="{safe_title}" />',
+            rendered,
+            count=1,
+        )
+        rendered = re.sub(
+            r'<meta\s+itemprop="description"\s+content="[^"]*"\s*/?>',
+            lambda _: f'<meta itemprop="description" content="{safe_desc}" />',
+            rendered,
+            count=1,
+        )
+        rendered = re.sub(
+            r'<meta\s+itemprop="image"\s+content="[^"]*"\s*/?>',
+            lambda _: f'<meta itemprop="image" content="{safe_cover}" />',
+            rendered,
+            count=1,
+        )
+        rendered = re.sub(
             r'<meta\s+property="og:title"\s+content="[^"]*"\s*/?>',
             lambda _: f'<meta property="og:title" content="{safe_title}" />',
             rendered,
@@ -86,6 +116,18 @@ def _render_spa_html(request: Request, is_briefing: bool = False, article_id: st
                 f'<meta property="og:description" content="{safe_desc}" />\n'
                 f'    <meta property="og:url" content="{safe_url}" />'
             ),
+            rendered,
+            count=1,
+        )
+        rendered = re.sub(
+            r'<meta\s+property="og:image"\s+content="[^"]*"\s*/?>',
+            lambda _: f'<meta property="og:image" content="{safe_cover}" />',
+            rendered,
+            count=1,
+        )
+        rendered = re.sub(
+            r'<meta\s+name="twitter:image"\s+content="[^"]*"\s*/?>',
+            lambda _: f'<meta name="twitter:image" content="{safe_cover}" />',
             rendered,
             count=1,
         )
@@ -109,7 +151,7 @@ app.include_router(rss_router)
 app.include_router(feed.router)
 
 
-@app.get("/{full_path:path}", include_in_schema=False)
+@app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
 async def serve_spa_fallback(full_path: str, request: Request):
     if full_path.startswith(("api/", "rss/", "feed/", "docs", "openapi.json", "redoc")):
         raise HTTPException(status_code=404, detail="Not found")
