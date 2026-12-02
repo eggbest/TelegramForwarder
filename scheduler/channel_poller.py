@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import random
 from typing import Dict, List, Optional, Tuple
 
 from telethon import events
@@ -28,9 +29,9 @@ class ChannelPoller:
         self.bot_client = bot_client
         self.enabled = os.getenv("ENABLE_CHANNEL_POLLER", "true").lower() in ("1", "true", "yes")
         try:
-            self.base_interval = max(10, int(os.getenv("CHANNEL_POLL_INTERVAL", "15")))
+            self.base_interval = max(15, int(os.getenv("CHANNEL_POLL_INTERVAL", "60")))
         except ValueError:
-            self.base_interval = 15
+            self.base_interval = 60
 
         self._task: Optional[asyncio.Task] = None
         self._running = False
@@ -45,7 +46,7 @@ class ChannelPoller:
             return
         self._running = True
         self._task = asyncio.create_task(self._loop())
-        logger.info(f"活跃频道低延迟轮询器已启动（基础间隔 {self.base_interval}s）")
+        logger.info(f"活跃频道低延迟轮询器已启动（基础间隔 {self.base_interval}s，含 ±20% 随机抖动）")
 
     def stop(self) -> None:
         self._running = False
@@ -151,8 +152,9 @@ class ChannelPoller:
         await asyncio.sleep(4)
         while self._running:
             active_chats = self._load_active_source_chats()
-            # Keep total RPC rate comfortably below ~0.5 req/s regardless of channel count
-            cycle_interval = max(self.base_interval, len(active_chats) * 2)
+            # Keep total RPC rate gentle and break fixed periodicity with random order & ±20% jitter
+            cycle_interval = max(self.base_interval, len(active_chats) * 3)
+            random.shuffle(active_chats)
 
             for raw_chat_id, chat_name in active_chats:
                 if not self._running:
@@ -169,6 +171,7 @@ class ChannelPoller:
                 except Exception as exc:
                     logger.debug(f"[频道轮询] 轮询频道 {chat_name} ({raw_chat_id}) 跳过: {exc}")
 
-                await asyncio.sleep(0.35)
+                await asyncio.sleep(random.uniform(0.6, 1.5))
 
-            await asyncio.sleep(cycle_interval)
+            jittered_sleep = random.uniform(cycle_interval * 0.8, cycle_interval * 1.2)
+            await asyncio.sleep(jittered_sleep)

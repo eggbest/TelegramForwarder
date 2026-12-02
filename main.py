@@ -17,10 +17,10 @@ from handlers.bot_handler import send_welcome_message
 from rss.main import app as rss_app
 from utils.log_config import setup_logging
 
-# 调低 Telethon 频道无更新轮询超时（默认 900s = 15 分钟，易导致广播频道延迟 15~30 分钟）
+# 调低 Telethon 频道无更新轮询超时（默认 900s = 15 分钟，改为 120s 兼顾延迟与账号安全）
 try:
     import telethon._updates.messagebox as _telethon_mb
-    _no_updates_timeout = max(30, int(os.getenv("TELETHON_NO_UPDATES_TIMEOUT", "45")))
+    _no_updates_timeout = max(60, int(os.getenv("TELETHON_NO_UPDATES_TIMEOUT", "120")))
     _telethon_mb.NO_UPDATES_TIMEOUT = _no_updates_timeout
 except Exception:
     pass
