@@ -34,12 +34,6 @@ if os.getenv("WEB_CORS_ORIGINS"):
         allow_headers=["*"],
     )
 
-# 注册 API 与原有 RSS 路由
-app.include_router(api_router)
-app.include_router(auth_router)
-app.include_router(rss_router)
-app.include_router(feed.router)
-
 templates = Jinja2Templates(directory="rss/app/templates")
 
 WEB_DIST_DIR = root_dir / "web" / "dist"
@@ -49,11 +43,18 @@ if (WEB_DIST_DIR / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(WEB_DIST_DIR / "assets")), name="web-assets")
 
 
-@app.get("/", include_in_schema=False)
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
 async def serve_spa_root():
     if WEB_INDEX_FILE.is_file():
         return FileResponse(str(WEB_INDEX_FILE))
     return RedirectResponse(url="/rss/dashboard")
+
+
+# 注册 API 与原有 RSS 路由（放在 "/" 之后，避免旧 RSS 根路由抢占前台首页）
+app.include_router(api_router)
+app.include_router(auth_router)
+app.include_router(rss_router)
+app.include_router(feed.router)
 
 
 @app.get("/{full_path:path}", include_in_schema=False)
