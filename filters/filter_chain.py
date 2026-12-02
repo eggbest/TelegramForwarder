@@ -8,7 +8,7 @@ from models.models import AuditLog, get_session
 logger = logging.getLogger(__name__)
 
 
-def _record_audit_log(context: MessageContext, final_status: str, stage: str) -> None:
+def _record_audit_log(context: MessageContext, final_status: str, stage: str):
     session = None
     try:
         session = get_session()
@@ -31,8 +31,10 @@ def _record_audit_log(context: MessageContext, final_status: str, stage: str) ->
         )
         session.add(log)
         session.commit()
+        return log.id
     except Exception as exc:
         logger.debug(f"写入审计日志失败（不影响主流程）: {exc}")
+        return None
     finally:
         if session:
             session.close()
@@ -88,5 +90,10 @@ class FilterChain:
 
         logger.info("过滤器链处理完成")
         final_status = context.audit_status or "forwarded"
-        _record_audit_log(context, final_status, context.audit_stage or "SenderFilter")
+        audit_id = _record_audit_log(context, final_status, context.audit_stage or "SenderFilter")
+        try:
+            from filters.edit_sync import record_forwarded_mapping
+            record_forwarded_mapping(context, audit_log_id=audit_id)
+        except Exception as exc:
+            logger.debug(f"记录消息映射失败: {exc}")
         return True

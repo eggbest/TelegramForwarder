@@ -66,6 +66,7 @@ export const RulesView: React.FC<RulesViewProps> = ({
   const [useBot, setUseBot] = useState(true)
   const [enableAiFilterOnCreate, setEnableAiFilterOnCreate] = useState(false)
   const [enableDedupOnCreate, setEnableDedupOnCreate] = useState(false)
+  const [syncEditOnCreate, setSyncEditOnCreate] = useState(true)
   const [creating, setCreating] = useState(false)
 
   // Duplicate modal state
@@ -170,6 +171,8 @@ export const RulesView: React.FC<RulesViewProps> = ({
         enable_rule: true,
         enable_ai_filter: enableAiFilterOnCreate,
         enable_dedup: enableDedupOnCreate,
+        sync_edit: syncEditOnCreate,
+        sync_edit_window_hours: 24,
       }
       if (srcMode === 'existing' && srcChatId) {
         payload.source_chat_id = Number(srcChatId)
@@ -429,6 +432,11 @@ export const RulesView: React.FC<RulesViewProps> = ({
                               去重
                             </span>
                           )}
+                          {rule.sync_edit && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-medium whitespace-nowrap tabular-nums">
+                              编辑同步 {rule.sync_edit_window_hours}h
+                            </span>
+                          )}
                           <span className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 tabular-nums whitespace-nowrap">
                             关键词 {rule.counts.keywords}
                           </span>
@@ -667,6 +675,20 @@ export const RulesView: React.FC<RulesViewProps> = ({
                   <div>
                     <div className="font-semibold text-slate-800">启用智能指纹去重</div>
                     <div className="text-[11px] text-slate-500">60 分钟内自动去重</div>
+                  </div>
+                </label>
+                <label className="sm:col-span-2 flex items-center gap-2.5 px-3 py-2.5 rounded-xl border border-slate-200 hover:border-emerald-300 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={syncEditOnCreate}
+                    onChange={(e) => setSyncEditOnCreate(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-800">同步原消息编辑（24h 内）</div>
+                    <div className="text-[11px] text-slate-500">
+                      检测源频道 24 小时内的编辑，自动更新目标消息与前台信息流
+                    </div>
                   </div>
                 </label>
               </div>

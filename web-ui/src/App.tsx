@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
   Activity,
+  ArrowLeft,
   ChevronRight,
   ExternalLink,
   FlaskConical,
@@ -22,12 +23,15 @@ import { AuditLogsView } from './components/AuditLogsView'
 import { AuthView } from './components/AuthView'
 import { ChatsView } from './components/ChatsView'
 import { OverviewView } from './components/OverviewView'
+import { ReaderFrontView, type ReaderTab } from './components/ReaderFrontView'
 import { RuleEditor } from './components/RuleEditor'
 import { RulesView } from './components/RulesView'
 import { SandboxView } from './components/SandboxView'
 import { SettingsView } from './components/SettingsView'
 import { SystemView } from './components/SystemView'
 import type { AuthStatus, ChatItem, MetaData, OverviewData, RuleSummary } from './types'
+
+type AppMode = 'front' | 'admin'
 
 type PageKey =
   | 'overview'
@@ -50,7 +54,28 @@ const PAGE_LABELS: Record<PageKey, string> = {
   settings: '备份与安全',
 }
 
+function resolveInitialLocation(): { mode: AppMode; frontTab: ReaderTab } {
+  const path = (window.location.pathname || '/').toLowerCase()
+  if (path.startsWith('/admin')) {
+    return { mode: 'admin', frontTab: 'stream' }
+  }
+  if (path.startsWith('/briefing')) {
+    return { mode: 'front', frontTab: 'briefing' }
+  }
+  if (path.startsWith('/bookmarks')) {
+    return { mode: 'front', frontTab: 'bookmarks' }
+  }
+  if (path.startsWith('/channels')) {
+    return { mode: 'front', frontTab: 'channels' }
+  }
+  return { mode: 'front', frontTab: 'stream' }
+}
+
 export default function App() {
+  const initialLoc = resolveInitialLocation()
+  const [mode, setMode] = useState<AppMode>(initialLoc.mode)
+  const [frontTab, setFrontTab] = useState<ReaderTab>(initialLoc.frontTab)
+
   const [auth, setAuth] = useState<AuthStatus | null>(null)
   const [page, setPage] = useState<PageKey>('overview')
   const [auditFilter, setAuditFilter] = useState<string>('all')
@@ -103,10 +128,40 @@ export default function App() {
   }, [loadAuth])
 
   useEffect(() => {
-    if (auth?.authenticated) {
+    if (mode === 'admin' && auth?.authenticated) {
       loadWorkspaceData()
     }
-  }, [auth?.authenticated, loadWorkspaceData])
+  }, [mode, auth?.authenticated, loadWorkspaceData])
+
+  useEffect(() => {
+    const onPopState = () => {
+      const loc = resolveInitialLocation()
+      setMode(loc.mode)
+      setFrontTab(loc.frontTab)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  const switchToAdmin = () => {
+    setMode('admin')
+    try {
+      window.history.pushState(null, '', '/admin')
+    } catch {
+      // ignore
+    }
+  }
+
+  const switchToFront = (targetTab: ReaderTab = 'stream') => {
+    setFrontTab(targetTab)
+    setMode('front')
+    setMobileMenuOpen(false)
+    try {
+      window.history.pushState(null, '', targetTab === 'briefing' ? '/briefing' : '/')
+    } catch {
+      // ignore
+    }
+  }
 
   const handleLogout = async () => {
     await api.logout()
@@ -114,23 +169,55 @@ export default function App() {
     setEditingRuleId(null)
   }
 
+  const toastBanner = toast && (
+    <div
+      className={`fixed bottom-16 md:bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium border ${
+        toast.type === 'error'
+          ? 'bg-rose-600 text-white border-rose-700'
+          : 'bg-slate-900 text-white border-slate-800'
+      }`}
+    >
+      {toast.msg}
+    </div>
+  )
+
+  // ==================== PUBLIC READER FRONTEND ====================
+  if (mode === 'front') {
+    return (
+      <>
+        <ReaderFrontView
+          isAdmin={Boolean(auth?.authenticated)}
+          initialTab={frontTab}
+          onOpenAdmin={switchToAdmin}
+          notify={notify}
+        />
+        {toastBanner}
+      </>
+    )
+  }
+
+  // ==================== ADMIN BACKEND CONSOLE ====================
   if (!auth) {
     return (
       <div className="min-h-screen flex items-center justify-center text-sm text-slate-500">
-        正在连接控制台...
+        正在连接管理后台...
       </div>
     )
   }
 
   if (!auth.authenticated) {
     return (
-      <AuthView
-        initialized={auth.initialized}
-        version={auth.version}
-        onAuthenticated={(username) =>
-          setAuth({ ...auth, initialized: true, authenticated: true, username })
-        }
-      />
+      <>
+        <AuthView
+          initialized={auth.initialized}
+          version={auth.version}
+          onAuthenticated={(username) =>
+            setAuth({ ...auth, initialized: true, authenticated: true, username })
+          }
+          onBackToFront={() => switchToFront('stream')}
+        />
+        {toastBanner}
+      </>
     )
   }
 
@@ -216,11 +303,19 @@ export default function App() {
             <div className="text-sm font-bold tracking-tight text-slate-900 truncate">
               TelegramForwarder
             </div>
-            <div className="text-[11px] text-slate-400">Web Console · v{auth.version || '1.0'}</div>
+            <div className="text-[11px] text-slate-400">Admin Console · v{auth.version || '1.0'}</div>
           </div>
         </div>
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          <button
+            onClick={() => switchToFront('stream')}
+            className="w-full flex items-center gap-2 px-3 py-2 mb-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white transition"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            返回前台信息流
+          </button>
+
           {navItems.map((item) => {
             const Icon = item.icon
             const active = page === item.key
@@ -283,7 +378,7 @@ export default function App() {
         {/* Desktop Top Status Bar */}
         <header className="hidden md:flex h-14 bg-white/90 backdrop-blur border-b border-slate-200 px-8 items-center justify-between sticky top-0 z-20">
           <div className="flex items-center gap-1.5 text-xs text-slate-500">
-            <span>控制台</span>
+            <span>管理后台</span>
             <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
             <span className="font-semibold text-slate-800">{PAGE_LABELS[page]}</span>
             {page === 'rules' && editingRuleId !== null && (
@@ -347,17 +442,15 @@ export default function App() {
             <div className="w-7 h-7 rounded-lg bg-sky-600 text-white flex items-center justify-center">
               <Send className="w-3.5 h-3.5" />
             </div>
-            <span className="text-sm font-bold text-slate-900">TelegramForwarder</span>
+            <span className="text-sm font-bold text-slate-900">管理后台</span>
           </div>
           <div className="flex items-center gap-1.5">
-            {pendingReviews > 0 && (
-              <button
-                onClick={() => openAuditWithFilter('pending_review')}
-                className="px-2 py-1 rounded-lg bg-violet-100 text-violet-700 text-xs font-semibold tabular-nums"
-              >
-                待审 {pendingReviews}
-              </button>
-            )}
+            <button
+              onClick={() => switchToFront('stream')}
+              className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium"
+            >
+              前台
+            </button>
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="p-2 rounded-lg text-slate-600 hover:bg-slate-100"
@@ -369,7 +462,7 @@ export default function App() {
         </header>
 
         {mobileMenuOpen && (
-          <div className="md:hidden bg-white border-b border-slate-200 px-3 py-2 space-y-1">
+          <div className="md:hidden fixed top-14 left-0 right-0 z-30 bg-white border-b border-slate-200 px-3 py-2 space-y-1 shadow-lg max-h-[calc(100vh-3.5rem)] overflow-y-auto">
             {navItems.map((item) => {
               const Icon = item.icon
               return (
@@ -485,18 +578,7 @@ export default function App() {
         </main>
       </div>
 
-      {/* Toast */}
-      {toast && (
-        <div
-          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium border ${
-            toast.type === 'error'
-              ? 'bg-rose-600 text-white border-rose-700'
-              : 'bg-slate-900 text-white border-slate-800'
-          }`}
-        >
-          {toast.msg}
-        </div>
-      )}
+      {toastBanner}
     </div>
   )
 }

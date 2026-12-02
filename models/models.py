@@ -87,6 +87,9 @@ class ForwardRule(Base):
     only_rss = Column(Boolean, default=False)  # 是否只转发RSS
     # 同步功能相关
     enable_sync = Column(Boolean, default=False)  # 是否启用规则同步功能
+    # 原消息编辑同步（按规则/频道可单独开启）
+    sync_edit = Column(Boolean, default=False)  # 是否同步原消息编辑到已转发消息
+    sync_edit_window_hours = Column(Integer, default=24)  # 允许同步编辑的时间窗口（小时，默认24h）
 
     # 添加唯一约束
     __table_args__ = (
@@ -261,6 +264,48 @@ class AuditLog(Base):
     ai_reason = Column(String, nullable=True)
     error_message = Column(String, nullable=True)
 
+
+class ForwardedMessageMapping(Base):
+    """记录原消息与已转发消息的映射关系，用于 24h 内原消息编辑同步与前台信息流展示"""
+    __tablename__ = 'forwarded_message_mappings'
+
+    id = Column(Integer, primary_key=True)
+    rule_id = Column(Integer, ForeignKey('forward_rules.id', ondelete='CASCADE'), nullable=False)
+    source_chat_id = Column(String(64), nullable=False, index=True)
+    source_message_id = Column(Integer, nullable=False, index=True)
+    source_grouped_id = Column(String(64), nullable=True)
+    target_chat_id = Column(String(64), nullable=False)
+    target_message_id = Column(Integer, nullable=False)
+    use_bot = Column(Boolean, default=True)
+    is_media = Column(Boolean, default=False)
+    source_chat_name = Column(String, nullable=True)
+    target_chat_name = Column(String, nullable=True)
+    source_link = Column(String, nullable=True)
+    original_text = Column(String, nullable=True)
+    forwarded_text = Column(String, nullable=True)
+    edit_count = Column(Integer, default=0)
+    last_edited_at = Column(String, nullable=True)
+    created_at = Column(String, nullable=False)
+    created_ts = Column(Integer, nullable=False, index=True)
+    audit_log_id = Column(Integer, nullable=True)
+
+
+class DailyBriefing(Base):
+    """每日简报存档（自动总结 + 手动生成）"""
+    __tablename__ = 'daily_briefings'
+
+    id = Column(Integer, primary_key=True)
+    briefing_date = Column(String(16), nullable=False, index=True)  # YYYY-MM-DD
+    title = Column(String, nullable=False)
+    lead = Column(String, nullable=True)
+    content = Column(String, nullable=False)
+    highlights_json = Column(String, nullable=True)  # JSON array of {topic, summary, channel}
+    source_count = Column(Integer, default=0)
+    message_count = Column(Integer, default=0)
+    model_used = Column(String, nullable=True)
+    rule_id = Column(Integer, ForeignKey('forward_rules.id', ondelete='SET NULL'), nullable=True)
+    created_at = Column(String, nullable=False)
+
 def migrate_db(engine):
     """数据库迁移函数，确保新字段的添加"""
     inspector = inspect(engine)
@@ -348,6 +393,14 @@ def migrate_db(engine):
             if 'audit_logs' not in existing_tables:
                 logging.info("创建audit_logs表...")
                 AuditLog.__table__.create(engine)
+
+            if 'forwarded_message_mappings' not in existing_tables:
+                logging.info("创建forwarded_message_mappings表...")
+                ForwardedMessageMapping.__table__.create(engine)
+
+            if 'daily_briefings' not in existing_tables:
+                logging.info("创建daily_briefings表...")
+                DailyBriefing.__table__.create(engine)
                 
     except Exception as e:
         logging.error(f'迁移媒体类型数据时出错: {str(e)}')
@@ -407,6 +460,8 @@ def migrate_db(engine):
         'ai_filter_on_error': 'ALTER TABLE forward_rules ADD COLUMN ai_filter_on_error VARCHAR DEFAULT "allow"',
         'enable_dedup': 'ALTER TABLE forward_rules ADD COLUMN enable_dedup BOOLEAN DEFAULT FALSE',
         'dedup_window_minutes': 'ALTER TABLE forward_rules ADD COLUMN dedup_window_minutes INTEGER DEFAULT 60',
+        'sync_edit': 'ALTER TABLE forward_rules ADD COLUMN sync_edit BOOLEAN DEFAULT FALSE',
+        'sync_edit_window_hours': 'ALTER TABLE forward_rules ADD COLUMN sync_edit_window_hours INTEGER DEFAULT 24',
     }
 
     keywords_new_columns = {

@@ -216,6 +216,8 @@ export const RuleEditor: React.FC<RuleEditorProps> = ({
         enable_push: rule.enable_push,
         enable_only_push: rule.enable_only_push,
         enable_sync: rule.enable_sync,
+        sync_edit: rule.sync_edit,
+        sync_edit_window_hours: rule.sync_edit_window_hours,
         only_rss: rule.only_rss,
       })
       await api.updateMediaTypes(rule.id, rule.media_types)
@@ -677,7 +679,43 @@ export const RuleEditor: React.FC<RuleEditorProps> = ({
                 checked={rule.enable_delay}
                 onChange={(v) => patchField('enable_delay', v)}
               />
+              <SwitchRow
+                label="同步原消息编辑（按频道单独开启）"
+                desc="原频道修改已转发消息时，在设定时间窗口内自动重新过滤并同步修改目标消息与前台信息流"
+                checked={rule.sync_edit}
+                onChange={(v) => patchField('sync_edit', v)}
+              />
             </div>
+
+            {rule.sync_edit && (
+              <div className="flex flex-wrap items-center gap-3 pb-1">
+                <label className="text-xs font-medium text-slate-600">检测时间窗口（小时）</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {[6, 12, 24, 48, 72].map((hrs) => (
+                    <button
+                      key={hrs}
+                      type="button"
+                      onClick={() => patchField('sync_edit_window_hours', hrs)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium border tabular-nums ${
+                        rule.sync_edit_window_hours === hrs
+                          ? 'bg-sky-50 border-sky-300 text-sky-700'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {hrs}h
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="number"
+                  min={1}
+                  max={168}
+                  value={rule.sync_edit_window_hours}
+                  onChange={(e) => patchField('sync_edit_window_hours', Number(e.target.value))}
+                  className="w-20 px-2.5 py-1 text-xs border border-slate-300 rounded-lg tabular-nums"
+                />
+              </div>
+            )}
 
             {rule.enable_delay && (
               <div>

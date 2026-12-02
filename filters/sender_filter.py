@@ -176,6 +176,7 @@ class SenderFilter(BaseFilter):
                     context.forwarded_messages = sent_messages
                 else:
                     context.forwarded_messages = [sent_messages]
+                context.final_sent_text = caption_text
                 
                 logger.info(f'媒体组消息已发送，保存了 {len(context.forwarded_messages)} 条已转发消息')
         except Exception as e:
@@ -214,13 +215,16 @@ class SenderFilter(BaseFilter):
             
             text_to_send += original_link
                 
-            await client.send_message(
+            sent_msg = await client.send_message(
                 target_chat_id,
                 text_to_send,
                 parse_mode=parse_mode,
                 link_preview=True,
                 buttons=context.buttons
             )
+            if sent_msg:
+                context.forwarded_messages = [sent_msg]
+                context.final_sent_text = text_to_send
             logger.info(f'媒体文件超过大小限制，仅转发文本')
             return
         
@@ -228,6 +232,7 @@ class SenderFilter(BaseFilter):
         if not hasattr(context, 'media_files') or context.media_files is None:
             context.media_files = []
         
+        context.forwarded_messages = []
         # 发送媒体文件
         for file_path in context.media_files:
             try:
@@ -238,7 +243,7 @@ class SenderFilter(BaseFilter):
                     context.original_link
                 )
                 
-                await client.send_file(
+                sent_msg = await client.send_file(
                     target_chat_id,
                     file_path,
                     caption=caption,
@@ -250,6 +255,9 @@ class SenderFilter(BaseFilter):
                         PreviewMode.FOLLOW: context.event.message.media is not None
                     }[rule.is_preview]
                 )
+                if sent_msg:
+                    context.forwarded_messages.append(sent_msg)
+                    context.final_sent_text = caption
                 logger.info(f'媒体消息已发送')
             except Exception as e:
                 logger.error(f'发送媒体消息时出错: {str(e)}')
@@ -284,11 +292,14 @@ class SenderFilter(BaseFilter):
         # 组合消息文本
         message_text = context.sender_info + context.message_text + context.time_info + context.original_link
         
-        await client.send_message(
+        sent_msg = await client.send_message(
             target_chat_id,
             str(message_text),
             parse_mode=parse_mode,
             link_preview=link_preview,
             buttons=context.buttons
         )
+        if sent_msg:
+            context.forwarded_messages = [sent_msg]
+            context.final_sent_text = str(message_text)
         logger.info(f'{"带预览的" if link_preview else "无预览的"}文本消息已发送') 

@@ -47,7 +47,9 @@ from filters.ai_moderation_filter import (
 from models.models import (
     AuditLog,
     Chat,
+    DailyBriefing,
     ForwardRule,
+    ForwardedMessageMapping,
     Keyword,
     MediaExtensions,
     MediaTypes,
@@ -193,6 +195,8 @@ def serialize_rule_summary(rule: ForwardRule) -> Dict[str, Any]:
         "delay_seconds": rule.delay_seconds or 0,
         "only_rss": bool(rule.only_rss),
         "enable_sync": bool(rule.enable_sync),
+        "sync_edit": bool(getattr(rule, "sync_edit", False)),
+        "sync_edit_window_hours": int(getattr(rule, "sync_edit_window_hours", 24) or 24),
         "enable_media_type_filter": bool(rule.enable_media_type_filter),
         "enable_media_size_filter": bool(rule.enable_media_size_filter),
         "enable_extension_filter": bool(rule.enable_extension_filter),
@@ -482,6 +486,8 @@ class RuleCreate(BaseModel):
     enable_rule: bool = True
     enable_ai_filter: bool = False
     enable_dedup: bool = False
+    sync_edit: bool = False
+    sync_edit_window_hours: int = 24
 
 
 class RuleBatchAction(BaseModel):
@@ -1041,6 +1047,8 @@ def create_rule(payload: RuleCreate, user: User = Depends(require_user)):
             enable_rule=payload.enable_rule,
             enable_ai_filter=payload.enable_ai_filter,
             enable_dedup=payload.enable_dedup,
+            sync_edit=payload.sync_edit,
+            sync_edit_window_hours=max(1, min(168, int(payload.sync_edit_window_hours or 24))),
         )
         session.add(rule)
         session.flush()
@@ -1085,6 +1093,7 @@ BOOLEAN_RULE_FIELDS = {
     "enable_delay",
     "only_rss",
     "enable_sync",
+    "sync_edit",
 }
 
 STRING_RULE_FIELDS = {
@@ -1110,6 +1119,7 @@ INT_RULE_FIELDS = {
     "delay_seconds",
     "ai_filter_threshold",
     "dedup_window_minutes",
+    "sync_edit_window_hours",
 }
 
 ENUM_RULE_FIELDS = {
@@ -1144,6 +1154,8 @@ def update_rule(rule_id: int, updates: Dict[str, Any], user: User = Depends(requ
                         val = max(0, min(100, val))
                     elif key == "dedup_window_minutes":
                         val = max(1, min(10080, val))
+                    elif key == "sync_edit_window_hours":
+                        val = max(1, min(168, val))
                     setattr(rule, key, val)
             elif key in ENUM_RULE_FIELDS:
                 setattr(rule, key, _parse_enum(ENUM_RULE_FIELDS[key], value))
@@ -2404,5 +2416,516 @@ def import_backup(payload: Dict[str, Any], user: User = Depends(require_user)):
             "rules_created": rules_created,
             "rules_skipped": rules_skipped,
         }
+    finally:
+        session.close()
+
+
+
+# -------------------- Public Stream, Daily Briefings & Site Settings --------------------
+
+SITE_SETTINGS_PATH = Path("./db/site_settings.json")
+
+
+def _load_site_settings() -> Dict[str, Any]:
+    defaults = {
+        "title": "Signal",
+        "subtitle": "克制、实时的频道信息流与每日情报简报",
+        "public_feed": True,
+    }
+    if not SITE_SETTINGS_PATH.exists():
+        return defaults
+    try:
+        raw = json.loads(SITE_SETTINGS_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {
+                "title": str(raw.get("title") or defaults["title"]).strip() or defaults["title"],
+                "subtitle": str(raw.get("subtitle") or defaults["subtitle"]).strip() or defaults["subtitle"],
+                "public_feed": bool(raw.get("public_feed", True)),
+            }
+    except Exception:
+        pass
+    return defaults
+
+
+def _save_site_settings(data: Dict[str, Any]) -> Dict[str, Any]:
+    SITE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    current = _load_site_settings()
+    current.update(data)
+    SITE_SETTINGS_PATH.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
+    return current
+
+
+class SiteSettingsUpdate(BaseModel):
+    title: Optional[str] = None
+    subtitle: Optional[str] = None
+    public_feed: Optional[bool] = None
+
+
+class BriefingGenerateRequest(BaseModel):
+    date: Optional[str] = None
+    model: Optional[str] = None
+    channel: Optional[str] = None
+
+
+def _ensure_feed_access(user: Optional[User]) -> Dict[str, Any]:
+    site = _load_site_settings()
+    if not site["public_feed"] and user is None:
+        raise HTTPException(status_code=401, detail="前台信息流当前设置为仅管理员可见，请先登录后台")
+    return site
+
+
+def _utc_str_to_local_parts(utc_str: str) -> Dict[str, str]:
+    try:
+        tz = pytz.timezone(DEFAULT_TIMEZONE)
+        dt_utc = datetime.strptime(utc_str[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=pytz.utc)
+        dt_local = dt_utc.astimezone(tz)
+        return {
+            "iso": dt_local.isoformat(),
+            "date": dt_local.strftime("%Y-%m-%d"),
+            "display": dt_local.strftime("%Y-%m-%d %H:%M"),
+            "time": dt_local.strftime("%H:%M"),
+        }
+    except Exception:
+        return {
+            "iso": utc_str,
+            "date": utc_str[:10] if len(utc_str) >= 10 else "",
+            "display": utc_str[:16],
+            "time": utc_str[11:16] if len(utc_str) >= 16 else "",
+        }
+
+
+def _collect_stream_entries(session) -> List[Dict[str, Any]]:
+    """Merge ForwardedMessageMapping and visible AuditLog rows into unified chronological stream items."""
+    mappings = (
+        session.query(ForwardedMessageMapping)
+        .order_by(desc(ForwardedMessageMapping.id))
+        .limit(500)
+        .all()
+    )
+    linked_audit_ids = {m.audit_log_id for m in mappings if m.audit_log_id}
+
+    audit_rows = (
+        session.query(AuditLog)
+        .filter(AuditLog.status.in_(("forwarded", "tagged_ai", "approved")))
+        .order_by(desc(AuditLog.id))
+        .limit(500)
+        .all()
+    )
+    audit_by_id = {a.id: a for a in audit_rows}
+
+    items: List[Dict[str, Any]] = []
+
+    for m in mappings:
+        linked_audit = audit_by_id.get(m.audit_log_id) if m.audit_log_id else None
+        t = _utc_str_to_local_parts(m.created_at)
+        edit_t = _utc_str_to_local_parts(m.last_edited_at) if m.last_edited_at else None
+        content = (m.forwarded_text or m.original_text or "").strip()
+        if not content:
+            continue
+        items.append(
+            {
+                "id": f"m-{m.id}",
+                "mapping_id": m.id,
+                "rule_id": m.rule_id,
+                "source_channel": m.source_chat_name or m.source_chat_id,
+                "target_channel": m.target_chat_name or m.target_chat_id,
+                "content": content,
+                "original_text": (m.original_text or "").strip(),
+                "created_at": t["iso"],
+                "created_date": t["date"],
+                "created_display": t["display"],
+                "created_time": t["time"],
+                "sort_key": m.created_at,
+                "edited": int(m.edit_count or 0) > 0,
+                "edit_count": int(m.edit_count or 0),
+                "last_edited_at": edit_t["display"] if edit_t else None,
+                "source_link": m.source_link or "",
+                "is_media": bool(m.is_media),
+                "ai_category": (linked_audit.ai_category or "") if linked_audit else "",
+                "ai_score": linked_audit.ai_score if linked_audit else None,
+                "status": linked_audit.status if linked_audit else "forwarded",
+            }
+        )
+
+    for a in audit_rows:
+        if a.id in linked_audit_ids:
+            continue
+        content = (a.processed_text or a.original_text or "").strip()
+        if not content:
+            continue
+        t = _utc_str_to_local_parts(a.created_at)
+        items.append(
+            {
+                "id": f"a-{a.id}",
+                "mapping_id": None,
+                "rule_id": a.rule_id,
+                "source_channel": a.source_chat_name or "未知频道",
+                "target_channel": a.target_chat_name or "",
+                "content": content,
+                "original_text": (a.original_text or "").strip(),
+                "created_at": t["iso"],
+                "created_date": t["date"],
+                "created_display": t["display"],
+                "created_time": t["time"],
+                "sort_key": a.created_at,
+                "edited": False,
+                "edit_count": 0,
+                "last_edited_at": None,
+                "source_link": "",
+                "is_media": False,
+                "ai_category": a.ai_category or "",
+                "ai_score": a.ai_score,
+                "status": a.status,
+            }
+        )
+
+    items.sort(key=lambda x: x["sort_key"], reverse=True)
+    return items
+
+
+@api_router.get("/site-settings")
+def get_site_settings():
+    return _load_site_settings()
+
+
+@api_router.put("/site-settings")
+def update_site_settings(payload: SiteSettingsUpdate, user: User = Depends(require_user)):
+    patch: Dict[str, Any] = {}
+    if payload.title is not None:
+        patch["title"] = payload.title.strip() or "Signal"
+    if payload.subtitle is not None:
+        patch["subtitle"] = payload.subtitle.strip()
+    if payload.public_feed is not None:
+        patch["public_feed"] = bool(payload.public_feed)
+    return _save_site_settings(patch)
+
+
+@api_router.get("/public/stream")
+def get_public_stream(
+    q: Optional[str] = None,
+    channel: Optional[str] = None,
+    scope: str = "all",
+    page: int = 1,
+    page_size: int = 25,
+    user: Optional[User] = Depends(get_optional_user),
+):
+    site = _ensure_feed_access(user)
+    session = get_session()
+    try:
+        all_items = _collect_stream_entries(session)
+
+        tz = pytz.timezone(DEFAULT_TIMEZONE)
+        today_str = datetime.now(tz).strftime("%Y-%m-%d")
+
+        # Build channel index with edit-sync capability flag
+        rules = (
+            session.query(ForwardRule)
+            .options(joinedload(ForwardRule.source_chat))
+            .all()
+        )
+        sync_edit_channels = {
+            (r.source_chat.name or r.source_chat.telegram_chat_id)
+            for r in rules
+            if r.source_chat and getattr(r, "sync_edit", False)
+        }
+
+        channel_counts: Dict[str, int] = {}
+        for r in rules:
+            if r.source_chat:
+                cname = r.source_chat.name or r.source_chat.telegram_chat_id
+                channel_counts.setdefault(cname, 0)
+        for it in all_items:
+            cname = it["source_channel"]
+            channel_counts[cname] = channel_counts.get(cname, 0) + 1
+
+        channels = [
+            {
+                "name": name,
+                "count": cnt,
+                "sync_edit_enabled": name in sync_edit_channels,
+            }
+            for name, cnt in sorted(channel_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+
+        today_count = sum(1 for it in all_items if it["created_date"] == today_str)
+        edited_count = sum(1 for it in all_items if it["edited"])
+
+        filtered = all_items
+        if scope == "today":
+            filtered = [it for it in filtered if it["created_date"] == today_str]
+        elif scope == "edited":
+            filtered = [it for it in filtered if it["edited"]]
+        elif scope == "media":
+            filtered = [it for it in filtered if it["is_media"]]
+
+        if channel and channel.strip():
+            target_ch = channel.strip()
+            filtered = [it for it in filtered if it["source_channel"] == target_ch]
+
+        if q and q.strip():
+            needle = q.strip().lower()
+            filtered = [
+                it
+                for it in filtered
+                if needle in it["content"].lower()
+                or needle in it["source_channel"].lower()
+                or needle in (it["target_channel"] or "").lower()
+            ]
+
+        total = len(filtered)
+        page = max(1, page)
+        page_size = max(1, min(60, page_size))
+        start = (page - 1) * page_size
+        page_items = filtered[start : start + page_size]
+
+        return {
+            "site": site,
+            "items": page_items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": start + page_size < total,
+            "channels": channels,
+            "stats": {
+                "today_count": today_count,
+                "total_count": len(all_items),
+                "edited_count": edited_count,
+                "channel_count": len(channels),
+            },
+        }
+    finally:
+        session.close()
+
+
+def _serialize_briefing(row: DailyBriefing) -> Dict[str, Any]:
+    highlights: List[Dict[str, str]] = []
+    if row.highlights_json:
+        try:
+            parsed = json.loads(row.highlights_json)
+            if isinstance(parsed, list):
+                highlights = parsed
+        except Exception:
+            pass
+    t = _utc_str_to_local_parts(row.created_at)
+    return {
+        "id": row.id,
+        "briefing_date": row.briefing_date,
+        "title": row.title,
+        "lead": row.lead or "",
+        "content": row.content,
+        "highlights": highlights,
+        "source_count": int(row.source_count or 0),
+        "message_count": int(row.message_count or 0),
+        "model_used": row.model_used or "",
+        "rule_id": row.rule_id,
+        "created_at": t["display"],
+        "is_auto_preview": False,
+    }
+
+
+def _build_heuristic_briefing(date_str: str, day_items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Synthesize a crisp structured briefing when no AI briefing is archived yet."""
+    by_channel: Dict[str, List[Dict[str, Any]]] = {}
+    for it in day_items:
+        by_channel.setdefault(it["source_channel"], []).append(it)
+
+    highlights: List[Dict[str, str]] = []
+    sections: List[str] = []
+
+    for ch, posts in list(by_channel.items())[:8]:
+        top_post = posts[0]
+        first_line = top_post["content"].splitlines()[0].strip()
+        snippet = (first_line[:92] + "…") if len(first_line) > 92 else first_line
+        highlights.append({"topic": ch, "summary": snippet, "channel": ch})
+
+        bullet_lines = []
+        for p in posts[:5]:
+            line = " ".join(p["content"].split())
+            bullet_lines.append(f"- {line[:180]}{'…' if len(line) > 180 else ''}")
+        sections.append(f"### {ch}（{len(posts)} 条）\n" + "\n".join(bullet_lines))
+
+    lead = (
+        f"共收录来自 {len(by_channel)} 个频道的 {len(day_items)} 条精选动态，涵盖 {', '.join(list(by_channel.keys())[:4])} 等来源。"
+        if day_items
+        else "当日暂无已转发的消息记录，转发消息到达后将自动汇总于此。"
+    )
+
+    return {
+        "id": 0,
+        "briefing_date": date_str,
+        "title": f"{date_str} 每日情报简报",
+        "lead": lead,
+        "content": "\n\n".join(sections) if sections else "当日暂无可汇总内容。",
+        "highlights": highlights[:5],
+        "source_count": len(by_channel),
+        "message_count": len(day_items),
+        "model_used": "自动结构化摘要",
+        "rule_id": None,
+        "created_at": date_str,
+        "is_auto_preview": True,
+    }
+
+
+@api_router.get("/public/briefings")
+def get_public_briefings(
+    date: Optional[str] = None,
+    user: Optional[User] = Depends(get_optional_user),
+):
+    site = _ensure_feed_access(user)
+    tz = pytz.timezone(DEFAULT_TIMEZONE)
+    today_str = datetime.now(tz).strftime("%Y-%m-%d")
+
+    session = get_session()
+    try:
+        rows = (
+            session.query(DailyBriefing)
+            .order_by(desc(DailyBriefing.briefing_date), desc(DailyBriefing.id))
+            .limit(90)
+            .all()
+        )
+        date_set = {today_str}
+        for r in rows:
+            date_set.add(r.briefing_date)
+
+        all_stream = _collect_stream_entries(session)
+        for it in all_stream[:200]:
+            if it["created_date"]:
+                date_set.add(it["created_date"])
+
+        dates = sorted(date_set, reverse=True)[:30]
+        target_date = (date or "").strip() or (rows[0].briefing_date if rows else today_str)
+
+        day_briefings = [_serialize_briefing(r) for r in rows if r.briefing_date == target_date]
+        if day_briefings:
+            current = day_briefings[0]
+        else:
+            day_items = [it for it in all_stream if it["created_date"] == target_date]
+            current = _build_heuristic_briefing(target_date, day_items)
+
+        return {
+            "site": site,
+            "today": today_str,
+            "selected_date": target_date,
+            "dates": dates,
+            "current": current,
+            "briefings": day_briefings,
+        }
+    finally:
+        session.close()
+
+
+@api_router.post("/briefings/generate")
+async def generate_daily_briefing(
+    payload: Optional[BriefingGenerateRequest] = None,
+    user: User = Depends(require_user),
+):
+    tz = pytz.timezone(DEFAULT_TIMEZONE)
+    today_str = datetime.now(tz).strftime("%Y-%m-%d")
+    target_date = (payload.date.strip() if payload and payload.date else "") or today_str
+    target_channel = (payload.channel.strip() if payload and payload.channel else "") or None
+    requested_model = (payload.model.strip() if payload and payload.model else "") or get_effective_default_model()
+
+    session = get_session()
+    try:
+        all_items = _collect_stream_entries(session)
+        day_items = [it for it in all_items if it["created_date"] == target_date]
+        if not day_items and target_date == today_str:
+            day_items = all_items[:40]
+        if target_channel:
+            day_items = [it for it in day_items if it["source_channel"] == target_channel]
+
+        if not day_items:
+            raise HTTPException(status_code=400, detail=f"{target_date} 暂无已转发消息可供生成简报")
+
+        channels_used = sorted({it["source_channel"] for it in day_items})
+        digest_input_lines = []
+        for idx, it in enumerate(day_items[:60], 1):
+            body = " ".join(it["content"].split())[:360]
+            digest_input_lines.append(f"[{idx}] ({it['source_channel']} · {it['created_time']}) {body}")
+        digest_input = "\n".join(digest_input_lines)
+
+        prompt = (
+            "你是一位极其克制、专业、注重信息密度的中文科技与资讯编辑（类似 Monocle / 澎湃早报 / 精品情报周刊风格）。\n"
+            f"请根据 {target_date} 收集到的多频道消息，撰写一份优雅清晰的每日简报。\n"
+            "请严格返回合法 JSON 对象（不要输出 Markdown 代码块以外的额外文字），结构如下：\n"
+            "{\n"
+            '  "title": "不超过24字的精炼中文刊头标题（勿堆砌感叹号）",\n'
+            '  "lead": "1~2句导语，概括今日最值得关注的主线（不超过80字）",\n'
+            '  "highlights": [\n'
+            '    {"topic": "简短主题词(4-10字)", "summary": "一句高信息密度要点(不超过60字)", "channel": "来源频道名"}\n'
+            "  ],\n"
+            '  "content": "按主题分节的 Markdown 正文（使用 ### 节标题 与 - 列表项，行文克制、去水、保留关键事实与数据）"\n'
+            "}\n"
+            "highlights 精选 3 到 5 条核心要闻。"
+        )
+
+        title = ""
+        lead = ""
+        highlights: List[Dict[str, str]] = []
+        content = ""
+        model_used = requested_model
+
+        try:
+            from ai import get_ai_provider
+
+            provider = await get_ai_provider(requested_model)
+            raw = await provider.process_message(message=digest_input, prompt=prompt, model=requested_model)
+            if not raw or raw.startswith("AI处理失败"):
+                raise RuntimeError(raw or "AI 返回空内容")
+
+            fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, flags=re.S | re.I)
+            candidate = fence.group(1) if fence else (re.search(r"\{.*\}", raw, flags=re.S).group(0) if re.search(r"\{.*\}", raw, flags=re.S) else "")
+            parsed = json.loads(candidate) if candidate else {}
+            title = str(parsed.get("title") or f"{target_date} 每日情报简报").strip()
+            lead = str(parsed.get("lead") or "").strip()
+            if isinstance(parsed.get("highlights"), list):
+                highlights = [
+                    {
+                        "topic": str(h.get("topic") or "").strip(),
+                        "summary": str(h.get("summary") or "").strip(),
+                        "channel": str(h.get("channel") or "").strip(),
+                    }
+                    for h in parsed["highlights"]
+                    if isinstance(h, dict) and (h.get("topic") or h.get("summary"))
+                ][:6]
+            content = str(parsed.get("content") or raw).strip()
+        except Exception as ai_err:
+            logger.info(f"AI 生成每日简报降级为结构化摘要: {ai_err}")
+            fallback = _build_heuristic_briefing(target_date, day_items)
+            title = fallback["title"]
+            lead = fallback["lead"]
+            highlights = fallback["highlights"]
+            content = fallback["content"]
+            model_used = f"结构化速览（AI 未就绪: {str(ai_err)[:60]}）"
+
+        row = DailyBriefing(
+            briefing_date=target_date,
+            title=title,
+            lead=lead,
+            content=content,
+            highlights_json=json.dumps(highlights, ensure_ascii=False),
+            source_count=len(channels_used),
+            message_count=len(day_items),
+            model_used=model_used,
+            rule_id=None,
+            created_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        session.add(row)
+        session.commit()
+        return {"success": True, "briefing": _serialize_briefing(row)}
+    finally:
+        session.close()
+
+
+@api_router.delete("/briefings/{briefing_id}")
+def delete_briefing(briefing_id: int, user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        row = session.query(DailyBriefing).filter(DailyBriefing.id == briefing_id).first()
+        if not row:
+            raise HTTPException(status_code=404, detail="简报记录不存在")
+        session.delete(row)
+        session.commit()
+        return {"success": True}
     finally:
         session.close()

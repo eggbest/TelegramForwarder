@@ -90,6 +90,8 @@ export interface RuleSummary {
   delay_seconds: number
   only_rss: boolean
   enable_sync: boolean
+  sync_edit: boolean
+  sync_edit_window_hours: number
   enable_media_type_filter: boolean
   enable_media_size_filter: boolean
   enable_extension_filter: boolean
@@ -340,4 +342,85 @@ export interface SystemStatusData {
   providers: AIProviderStatus[]
   db_size_bytes: number
   log_size_bytes: number
+}
+
+
+export interface SiteSettings {
+  title: string
+  subtitle: string
+  public_feed: boolean
+}
+
+export interface StreamItem {
+  id: string
+  mapping_id: number | null
+  rule_id: number | null
+  source_channel: string
+  target_channel: string
+  content: string
+  original_text: string
+  created_at: string
+  created_date: string
+  created_display: string
+  created_time: string
+  edited: boolean
+  edit_count: number
+  last_edited_at: string | null
+  source_link: string
+  is_media: boolean
+  ai_category: string
+  ai_score: number | null
+  status: string
+}
+
+export interface StreamChannelInfo {
+  name: string
+  count: number
+  sync_edit_enabled: boolean
+}
+
+export interface PublicStreamResponse {
+  site: SiteSettings
+  items: StreamItem[]
+  total: number
+  page: number
+  page_size: number
+  has_more: boolean
+  channels: StreamChannelInfo[]
+  stats: {
+    today_count: number
+    total_count: number
+    edited_count: number
+    channel_count: number
+  }
+}
+
+export interface BriefingHighlight {
+  topic: string
+  summary: string
+  channel: string
+}
+
+export interface DailyBriefingItem {
+  id: number
+  briefing_date: string
+  title: string
+  lead: string
+  content: string
+  highlights: BriefingHighlight[]
+  source_count: number
+  message_count: number
+  model_used: string
+  rule_id: number | null
+  created_at: string
+  is_auto_preview: boolean
+}
+
+export interface PublicBriefingsResponse {
+  site: SiteSettings
+  today: string
+  selected_date: string
+  dates: string[]
+  current: DailyBriefingItem
+  briefings: DailyBriefingItem[]
 }

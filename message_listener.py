@@ -58,6 +58,12 @@ async def setup_listeners(user_client, bot_client):
     @user_client.on(events.NewMessage(func=not_from_bot))
     async def user_message_handler(event):
         await handle_user_message(event, user_client, bot_client)
+
+    # 监听源消息编辑事件（24h 内同步更新已转发消息，按规则/频道可单独开启）
+    @user_client.on(events.MessageEdited(func=not_from_bot))
+    async def user_message_edited_handler(event):
+        from filters.edit_sync import handle_message_edited
+        await handle_message_edited(event, user_client, bot_client)
     
     # 机器人客户端监听器 - 使用过滤器
     @bot_client.on(events.NewMessage(func=not_from_bot))

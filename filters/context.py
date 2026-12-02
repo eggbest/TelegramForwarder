@@ -60,6 +60,7 @@ class MessageContext:
         
         # 记录已转发的消息
         self.forwarded_messages = []
+        self.final_sent_text = None
         
         # 评论区链接
         self.comment_link = None

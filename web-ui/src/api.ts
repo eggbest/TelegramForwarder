@@ -5,10 +5,13 @@ import type {
   AuditSummary,
   AuthStatus,
   ChatItem,
+  DailyBriefingItem,
   MediaTypesConfig,
   MetaData,
   OpenAIOAuthStatus,
   OverviewData,
+  PublicBriefingsResponse,
+  PublicStreamResponse,
   PushConfigItem,
   RSSConfigData,
   ReplaceRuleItem,
@@ -16,6 +19,7 @@ import type {
   RuleSummary,
   RuleSyncItem,
   SandboxResult,
+  SiteSettings,
   SystemStatusData,
 } from './types'
 
@@ -346,4 +350,33 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // Public Reader Stream, Daily Briefings & Site Settings
+  getSiteSettings: () => request<SiteSettings>('/api/v1/site-settings'),
+  updateSiteSettings: (payload: Partial<SiteSettings>) =>
+    request<SiteSettings>('/api/v1/site-settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  getPublicStream: (params?: { q?: string; channel?: string; scope?: string; page?: number; page_size?: number }) => {
+    const sp = new URLSearchParams()
+    if (params?.q) sp.set('q', params.q)
+    if (params?.channel) sp.set('channel', params.channel)
+    if (params?.scope) sp.set('scope', params.scope)
+    if (params?.page) sp.set('page', String(params.page))
+    if (params?.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<PublicStreamResponse>(`/api/v1/public/stream${qs ? `?${qs}` : ''}`)
+  },
+  getPublicBriefings: (date?: string) => {
+    const qs = date ? `?date=${encodeURIComponent(date)}` : ''
+    return request<PublicBriefingsResponse>(`/api/v1/public/briefings${qs}`)
+  },
+  generateDailyBriefing: (payload?: { date?: string; model?: string; channel?: string }) =>
+    request<{ success: boolean; briefing: DailyBriefingItem }>('/api/v1/briefings/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  deleteBriefing: (id: number) =>
+    request<{ success: boolean }>(`/api/v1/briefings/${id}`, { method: 'DELETE' }),
 }

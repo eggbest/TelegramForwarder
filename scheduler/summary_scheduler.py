@@ -305,6 +305,26 @@ class SummaryScheduler:
                         except Exception as pin_error:
                             logger.warning(f"置顶总结消息失败: {str(pin_error)}")
 
+                    # 同步存档到前台每日简报表
+                    try:
+                        from models.models import DailyBriefing
+                        briefing_row = DailyBriefing(
+                            briefing_date=now.strftime('%Y-%m-%d'),
+                            title=f"{rule.source_chat.name} 每日情报简报",
+                            lead=summary.strip().splitlines()[0][:180] if summary and summary.strip() else "",
+                            content=summary,
+                            highlights_json=None,
+                            source_count=1,
+                            message_count=len(messages),
+                            model_used=rule.ai_model or DEFAULT_AI_MODEL,
+                            rule_id=rule.id,
+                            created_at=datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S'),
+                        )
+                        session.add(briefing_row)
+                        session.commit()
+                    except Exception as archive_err:
+                        logger.warning(f"归档每日简报到数据库失败: {archive_err}")
+
                     logger.info(f'规则 {rule_id} 总结完成，共处理 {len(messages)} 条消息，分为 {len(summary_parts)} 部分发送')
 
             except Exception as e:

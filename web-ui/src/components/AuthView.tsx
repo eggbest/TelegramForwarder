@@ -6,9 +6,15 @@ interface AuthViewProps {
   initialized: boolean
   version: string
   onAuthenticated: (username: string) => void
+  onBackToFront?: () => void
 }
 
-export const AuthView: React.FC<AuthViewProps> = ({ initialized, version, onAuthenticated }) => {
+export const AuthView: React.FC<AuthViewProps> = ({
+  initialized,
+  version,
+  onAuthenticated,
+  onBackToFront,
+}) => {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -127,7 +133,18 @@ export const AuthView: React.FC<AuthViewProps> = ({ initialized, version, onAuth
           </button>
         </form>
       </div>
-      <p className="mt-5 text-xs text-slate-400">TelegramForwarder v{version}</p>
+      <div className="mt-5 flex items-center gap-4 text-xs text-slate-400">
+        {onBackToFront && (
+          <button
+            type="button"
+            onClick={onBackToFront}
+            className="text-slate-600 hover:text-slate-900 font-medium hover:underline"
+          >
+            ← 返回前台信息流
+          </button>
+        )}
+        <span>TelegramForwarder v{version}</span>
+      </div>
     </div>
   )
 }
