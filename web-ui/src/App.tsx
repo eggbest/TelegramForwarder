@@ -12,7 +12,6 @@ import {
   Menu,
   MessageSquare,
   Plus,
-  Send,
   Shield,
   ShieldAlert,
   X,
@@ -21,6 +20,7 @@ import { api } from './api'
 import { AIProvidersView } from './components/AIProvidersView'
 import { AuditLogsView } from './components/AuditLogsView'
 import { AuthView } from './components/AuthView'
+import { BrandLogo } from './components/BrandLogo'
 import { ChatsView } from './components/ChatsView'
 import { OverviewView } from './components/OverviewView'
 import { ReaderFrontView, type ReaderTab } from './components/ReaderFrontView'
@@ -296,14 +296,12 @@ export default function App() {
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:flex-col w-60 bg-white border-r border-slate-200 shrink-0 sticky top-0 h-screen">
         <div className="h-16 px-5 flex items-center gap-2.5 border-b border-slate-100">
-          <div className="w-8 h-8 rounded-lg bg-sky-600 text-white flex items-center justify-center shadow-sm">
-            <Send className="w-4 h-4" />
-          </div>
+          <BrandLogo size={32} variant="admin" className="shadow-xs rounded-[9px]" />
           <div className="min-w-0">
             <div className="text-sm font-bold tracking-tight text-slate-900 truncate">
               TelegramForwarder
             </div>
-            <div className="text-[11px] text-slate-400">Admin Console · v{auth.version || '1.0'}</div>
+            <div className="text-[11px] text-slate-400">Admin Console · v{auth.version || '2.0'}</div>
           </div>
         </div>
 
@@ -439,9 +437,7 @@ export default function App() {
         {/* Mobile Header */}
         <header className="md:hidden h-14 bg-white border-b border-slate-200 px-4 flex items-center justify-between sticky top-0 z-20">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-sky-600 text-white flex items-center justify-center">
-              <Send className="w-3.5 h-3.5" />
-            </div>
+            <BrandLogo size={28} variant="admin" />
             <span className="text-sm font-bold text-slate-900">管理后台</span>
           </div>
           <div className="flex items-center gap-1.5">

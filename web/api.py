@@ -2494,6 +2494,163 @@ def _utc_str_to_local_parts(utc_str: str) -> Dict[str, str]:
         }
 
 
+def _serialize_mapping_stream_item(
+    m: ForwardedMessageMapping,
+    linked_audit: Optional[AuditLog] = None,
+) -> Optional[Dict[str, Any]]:
+    content = (m.forwarded_text or m.original_text or "").strip()
+    if not content:
+        return None
+    t = _utc_str_to_local_parts(m.created_at)
+    edit_t = _utc_str_to_local_parts(m.last_edited_at) if m.last_edited_at else None
+    return {
+        "id": f"m-{m.id}",
+        "mapping_id": m.id,
+        "rule_id": m.rule_id,
+        "source_channel": m.source_chat_name or m.source_chat_id,
+        "target_channel": m.target_chat_name or m.target_chat_id,
+        "content": content,
+        "original_text": (m.original_text or "").strip(),
+        "created_at": t["iso"],
+        "created_date": t["date"],
+        "created_display": t["display"],
+        "created_time": t["time"],
+        "sort_key": m.created_at,
+        "edited": int(m.edit_count or 0) > 0,
+        "edit_count": int(m.edit_count or 0),
+        "last_edited_at": edit_t["display"] if edit_t else None,
+        "source_link": m.source_link or "",
+        "is_media": bool(m.is_media),
+        "ai_category": (linked_audit.ai_category or "") if linked_audit else "",
+        "ai_score": linked_audit.ai_score if linked_audit else None,
+        "status": linked_audit.status if linked_audit else "forwarded",
+    }
+
+
+def _serialize_audit_stream_item(a: AuditLog) -> Optional[Dict[str, Any]]:
+    content = (a.processed_text or a.original_text or "").strip()
+    if not content:
+        return None
+    t = _utc_str_to_local_parts(a.created_at)
+    return {
+        "id": f"a-{a.id}",
+        "mapping_id": None,
+        "rule_id": a.rule_id,
+        "source_channel": a.source_chat_name or "未知频道",
+        "target_channel": a.target_chat_name or "",
+        "content": content,
+        "original_text": (a.original_text or "").strip(),
+        "created_at": t["iso"],
+        "created_date": t["date"],
+        "created_display": t["display"],
+        "created_time": t["time"],
+        "sort_key": a.created_at,
+        "edited": False,
+        "edit_count": 0,
+        "last_edited_at": None,
+        "source_link": "",
+        "is_media": False,
+        "ai_category": a.ai_category or "",
+        "ai_score": a.ai_score,
+        "status": a.status,
+    }
+
+
+def get_public_stream_item_by_id(session, item_id: str) -> Optional[Dict[str, Any]]:
+    raw = (item_id or "").strip()
+    if raw.startswith("m-"):
+        try:
+            pk = int(raw[2:])
+        except ValueError:
+            return None
+        m = session.query(ForwardedMessageMapping).filter(ForwardedMessageMapping.id == pk).first()
+        if not m:
+            return None
+        linked = (
+            session.query(AuditLog).filter(AuditLog.id == m.audit_log_id).first()
+            if m.audit_log_id
+            else None
+        )
+        return _serialize_mapping_stream_item(m, linked)
+    if raw.startswith("a-"):
+        try:
+            pk = int(raw[2:])
+        except ValueError:
+            return None
+        a = (
+            session.query(AuditLog)
+            .filter(
+                AuditLog.id == pk,
+                AuditLog.status.in_(("forwarded", "tagged_ai", "approved")),
+            )
+            .first()
+        )
+        if not a:
+            return None
+        return _serialize_audit_stream_item(a)
+    return None
+
+
+def get_public_og_metadata(
+    post_id: Optional[str] = None,
+    is_briefing: bool = False,
+    briefing_date: Optional[str] = None,
+) -> Dict[str, str]:
+    """Build dynamic OpenGraph title/description for shared post & briefing links."""
+    site = _load_site_settings()
+    site_title = site.get("title") or "Signal"
+    site_subtitle = site.get("subtitle") or "克制、实时的频道信息流与每日情报简报"
+    default_meta = {
+        "title": f"{site_title} · 信息流与每日简报",
+        "description": site_subtitle,
+    }
+    if not site.get("public_feed", True):
+        return default_meta
+
+    session = get_session()
+    try:
+        if post_id:
+            item = get_public_stream_item_by_id(session, post_id)
+            if item:
+                single_line = " ".join(item["content"].split())
+                excerpt = (single_line[:156] + "…") if len(single_line) > 156 else single_line
+                return {
+                    "title": f"{item['source_channel']} · {site_title}",
+                    "description": excerpt or site_subtitle,
+                }
+        if is_briefing:
+            q = session.query(DailyBriefing)
+            if briefing_date and briefing_date.strip():
+                row = (
+                    q.filter(DailyBriefing.briefing_date == briefing_date.strip())
+                    .order_by(desc(DailyBriefing.id))
+                    .first()
+                )
+            else:
+                row = q.order_by(desc(DailyBriefing.briefing_date), desc(DailyBriefing.id)).first()
+            if row:
+                desc_text = " ".join((row.lead or row.content or "").split())
+                excerpt = (desc_text[:156] + "…") if len(desc_text) > 156 else desc_text
+                return {
+                    "title": f"{row.title} · {site_title}",
+                    "description": excerpt or site_subtitle,
+                }
+            if briefing_date and briefing_date.strip():
+                return {
+                    "title": f"{briefing_date.strip()} 每日情报简报 · {site_title}",
+                    "description": site_subtitle,
+                }
+            return {
+                "title": f"每日情报简报 · {site_title}",
+                "description": site_subtitle,
+            }
+    except Exception as e:
+        logger.debug(f"构建分享 OG 元信息失败: {e}")
+    finally:
+        session.close()
+    return default_meta
+
+
 def _collect_stream_entries(session) -> List[Dict[str, Any]]:
     """Merge ForwardedMessageMapping and visible AuditLog rows into unified chronological stream items."""
     mappings = (
@@ -2517,67 +2674,16 @@ def _collect_stream_entries(session) -> List[Dict[str, Any]]:
 
     for m in mappings:
         linked_audit = audit_by_id.get(m.audit_log_id) if m.audit_log_id else None
-        t = _utc_str_to_local_parts(m.created_at)
-        edit_t = _utc_str_to_local_parts(m.last_edited_at) if m.last_edited_at else None
-        content = (m.forwarded_text or m.original_text or "").strip()
-        if not content:
-            continue
-        items.append(
-            {
-                "id": f"m-{m.id}",
-                "mapping_id": m.id,
-                "rule_id": m.rule_id,
-                "source_channel": m.source_chat_name or m.source_chat_id,
-                "target_channel": m.target_chat_name or m.target_chat_id,
-                "content": content,
-                "original_text": (m.original_text or "").strip(),
-                "created_at": t["iso"],
-                "created_date": t["date"],
-                "created_display": t["display"],
-                "created_time": t["time"],
-                "sort_key": m.created_at,
-                "edited": int(m.edit_count or 0) > 0,
-                "edit_count": int(m.edit_count or 0),
-                "last_edited_at": edit_t["display"] if edit_t else None,
-                "source_link": m.source_link or "",
-                "is_media": bool(m.is_media),
-                "ai_category": (linked_audit.ai_category or "") if linked_audit else "",
-                "ai_score": linked_audit.ai_score if linked_audit else None,
-                "status": linked_audit.status if linked_audit else "forwarded",
-            }
-        )
+        entry = _serialize_mapping_stream_item(m, linked_audit)
+        if entry:
+            items.append(entry)
 
     for a in audit_rows:
         if a.id in linked_audit_ids:
             continue
-        content = (a.processed_text or a.original_text or "").strip()
-        if not content:
-            continue
-        t = _utc_str_to_local_parts(a.created_at)
-        items.append(
-            {
-                "id": f"a-{a.id}",
-                "mapping_id": None,
-                "rule_id": a.rule_id,
-                "source_channel": a.source_chat_name or "未知频道",
-                "target_channel": a.target_chat_name or "",
-                "content": content,
-                "original_text": (a.original_text or "").strip(),
-                "created_at": t["iso"],
-                "created_date": t["date"],
-                "created_display": t["display"],
-                "created_time": t["time"],
-                "sort_key": a.created_at,
-                "edited": False,
-                "edit_count": 0,
-                "last_edited_at": None,
-                "source_link": "",
-                "is_media": False,
-                "ai_category": a.ai_category or "",
-                "ai_score": a.ai_score,
-                "status": a.status,
-            }
-        )
+        entry = _serialize_audit_stream_item(a)
+        if entry:
+            items.append(entry)
 
     items.sort(key=lambda x: x["sort_key"], reverse=True)
     return items
@@ -2693,6 +2799,22 @@ def get_public_stream(
                 "channel_count": len(channels),
             },
         }
+    finally:
+        session.close()
+
+
+@api_router.get("/public/stream/{item_id}")
+def get_public_stream_item(
+    item_id: str,
+    user: Optional[User] = Depends(get_optional_user),
+):
+    site = _ensure_feed_access(user)
+    session = get_session()
+    try:
+        item = get_public_stream_item_by_id(session, item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="未找到该条动态，可能已被清理")
+        return {"site": site, "item": item}
     finally:
         session.close()
 

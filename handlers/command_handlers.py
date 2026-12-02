@@ -763,17 +763,18 @@ async def handle_changelog_command(event):
 
 async def handle_start_command(event):
     """处理 start 命令"""
+    from version import PROJECT_URL, WEB_SITE_URL
 
-    welcome_text = f"""
-    👋 欢迎使用 Telegram 消息转发机器人！
-    
-    📱 当前版本：v{VERSION}
-
-    📖 查看完整命令列表请使用 /help
-
-    """
+    web_line = f"\n🌐 Web 信息流与后台：{WEB_SITE_URL} （管理后台：{WEB_SITE_URL}/admin）" if WEB_SITE_URL else ""
+    welcome_text = (
+        f"👋 欢迎使用 TelegramForwarder 消息转发机器人！\n\n"
+        f"📱 当前版本：v{VERSION}\n"
+        f"📦 项目地址：{PROJECT_URL}{web_line}\n"
+        f"📖 查看完整命令列表请使用 /help\n"
+        f"✨ 查看更新日志请使用 /changelog"
+    )
     await async_delete_user_message(event.client, event.message.chat_id, event.message.id, 0)
-    await reply_and_delete(event,welcome_text)
+    await reply_and_delete(event, welcome_text)
 
 async def handle_help_command(event, command):
     """处理帮助命令"""

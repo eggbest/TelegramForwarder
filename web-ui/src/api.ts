@@ -20,6 +20,7 @@ import type {
   RuleSyncItem,
   SandboxResult,
   SiteSettings,
+  StreamItem,
   SystemStatusData,
 } from './types'
 
@@ -368,6 +369,8 @@ export const api = {
     const qs = sp.toString()
     return request<PublicStreamResponse>(`/api/v1/public/stream${qs ? `?${qs}` : ''}`)
   },
+  getPublicStreamItem: (itemId: string) =>
+    request<{ site: SiteSettings; item: StreamItem }>(`/api/v1/public/stream/${encodeURIComponent(itemId)}`),
   getPublicBriefings: (date?: string) => {
     const qs = date ? `?date=${encodeURIComponent(date)}` : ''
     return request<PublicBriefingsResponse>(`/api/v1/public/briefings${qs}`)

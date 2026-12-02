@@ -1,12 +1,14 @@
+import html
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -18,7 +20,7 @@ from rss.app.api.endpoints import feed
 from rss.app.routes.auth import router as auth_router
 from rss.app.routes.rss import router as rss_router
 from utils.log_config import setup_logging
-from web.api import api_router
+from web.api import api_router, get_public_og_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -43,10 +45,60 @@ if (WEB_DIST_DIR / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(WEB_DIST_DIR / "assets")), name="web-assets")
 
 
-@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
-async def serve_spa_root():
-    if WEB_INDEX_FILE.is_file():
+def _render_spa_html(request: Request, is_briefing: bool = False):
+    post_id = request.query_params.get("post")
+    briefing_date = request.query_params.get("date")
+    if not post_id and not is_briefing:
         return FileResponse(str(WEB_INDEX_FILE))
+    try:
+        raw_html = WEB_INDEX_FILE.read_text(encoding="utf-8")
+        meta = get_public_og_metadata(
+            post_id=post_id,
+            is_briefing=is_briefing,
+            briefing_date=briefing_date,
+        )
+        safe_title = html.escape(meta["title"], quote=True)
+        safe_desc = html.escape(meta["description"], quote=True)
+        safe_url = html.escape(str(request.url), quote=True)
+
+        rendered = re.sub(
+            r"<title>.*?</title>",
+            lambda _: f"<title>{safe_title}</title>",
+            raw_html,
+            count=1,
+            flags=re.S,
+        )
+        rendered = re.sub(
+            r'<meta\s+name="description"\s+content="[^"]*"\s*/?>',
+            lambda _: f'<meta name="description" content="{safe_desc}" />',
+            rendered,
+            count=1,
+        )
+        rendered = re.sub(
+            r'<meta\s+property="og:title"\s+content="[^"]*"\s*/?>',
+            lambda _: f'<meta property="og:title" content="{safe_title}" />',
+            rendered,
+            count=1,
+        )
+        rendered = re.sub(
+            r'<meta\s+property="og:description"\s+content="[^"]*"\s*/?>',
+            lambda _: (
+                f'<meta property="og:description" content="{safe_desc}" />\n'
+                f'    <meta property="og:url" content="{safe_url}" />'
+            ),
+            rendered,
+            count=1,
+        )
+        return HTMLResponse(content=rendered)
+    except Exception as e:
+        logger.debug(f"动态渲染 OG 标签降级为静态文件: {e}")
+        return FileResponse(str(WEB_INDEX_FILE))
+
+
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+async def serve_spa_root(request: Request):
+    if WEB_INDEX_FILE.is_file():
+        return _render_spa_html(request, is_briefing=False)
     return RedirectResponse(url="/rss/dashboard")
 
 
@@ -58,14 +110,14 @@ app.include_router(feed.router)
 
 
 @app.get("/{full_path:path}", include_in_schema=False)
-async def serve_spa_fallback(full_path: str):
+async def serve_spa_fallback(full_path: str, request: Request):
     if full_path.startswith(("api/", "rss/", "feed/", "docs", "openapi.json", "redoc")):
         raise HTTPException(status_code=404, detail="Not found")
     candidate = WEB_DIST_DIR / full_path
     if candidate.is_file() and WEB_DIST_DIR in candidate.resolve().parents:
         return FileResponse(str(candidate))
     if WEB_INDEX_FILE.is_file():
-        return FileResponse(str(WEB_INDEX_FILE))
+        return _render_spa_html(request, is_briefing=full_path.lower().startswith("briefing"))
     raise HTTPException(status_code=404, detail="Web UI not built")
 
 

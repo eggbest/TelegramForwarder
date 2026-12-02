@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Share2,
   Sparkles,
   X,
 } from 'lucide-react'
@@ -26,6 +27,8 @@ import type {
   PublicStreamResponse,
   StreamItem,
 } from '../types'
+import { BrandLogo } from './BrandLogo'
+import { ShareSheetModal, type GalleryTheme, type ShareTarget } from './ShareSheetModal'
 
 interface ReaderFrontViewProps {
   isAdmin: boolean
@@ -35,7 +38,6 @@ interface ReaderFrontViewProps {
 }
 
 export type ReaderTab = 'stream' | 'briefing' | 'bookmarks' | 'channels'
-type GalleryTheme = 'porcelain' | 'parchment' | 'obsidian'
 
 const BOOKMARKS_KEY = 'tf_reader_bookmarks_v1'
 const THEME_KEY = 'tf_gallery_theme_v2'
@@ -298,15 +300,23 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
 
   // Briefings state
   const [briefingData, setBriefingData] = useState<PublicBriefingsResponse | null>(null)
-  const [selectedDate, setSelectedDate] = useState<string>('')
+  const [selectedDate, setSelectedDate] = useState<string>(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search)
+      return (sp.get('date') || '').trim()
+    } catch {
+      return ''
+    }
+  })
   const [loadingBriefing, setLoadingBriefing] = useState(false)
   const [generatingBriefing, setGeneratingBriefing] = useState(false)
 
-  // Reading UX state
+  // Reading UX & Share Sheet state
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
   const [revisionOpenIds, setRevisionOpenIds] = useState<Record<string, boolean>>({})
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [drawerItem, setDrawerItem] = useState<StreamItem | null>(null)
+  const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null)
   const [bookmarks, setBookmarks] = useState<StreamItem[]>(() => {
     try {
       const raw = localStorage.getItem(BOOKMARKS_KEY)
@@ -361,8 +371,9 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (searchOpen) setSearchOpen(false)
-        else if (drawerItem) setDrawerItem(null)
+        if (shareTarget) setShareTarget(null)
+        else if (searchOpen) setSearchOpen(false)
+        else if (drawerItem) closeDrawer()
         return
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -381,7 +392,57 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [searchOpen, drawerItem])
+  }, [searchOpen, drawerItem, shareTarget])
+
+  // Deep-link hydration: /?post=<id> opens that exact post in the Immersive Reading Drawer
+  useEffect(() => {
+    let active = true
+    try {
+      const postId = new URLSearchParams(window.location.search).get('post')
+      if (postId && postId.trim()) {
+        api
+          .getPublicStreamItem(postId.trim())
+          .then((res) => {
+            if (active && res?.item) {
+              setDrawerItem(res.item)
+            }
+          })
+          .catch(() => {
+            // Silently ignore expired/unknown post IDs
+          })
+      }
+    } catch {
+      // ignore
+    }
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const openDrawer = useCallback((item: StreamItem) => {
+    setDrawerItem(item)
+    try {
+      const url = new URL(window.location.href)
+      url.searchParams.set('post', item.id)
+      window.history.replaceState(null, '', `${url.pathname}${url.search}`)
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const closeDrawer = useCallback(() => {
+    setDrawerItem(null)
+    try {
+      const url = new URL(window.location.href)
+      if (url.searchParams.has('post')) {
+        url.searchParams.delete('post')
+        const qs = url.searchParams.toString()
+        window.history.replaceState(null, '', `${url.pathname}${qs ? `?${qs}` : ''}`)
+      }
+    } catch {
+      // ignore
+    }
+  }, [])
 
   useEffect(() => {
     if (searchOpen) {
@@ -512,7 +573,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     setTab(next)
     const pathMap: Record<ReaderTab, string> = {
       stream: '/',
-      briefing: '/briefing',
+      briefing: selectedDate ? `/briefing?date=${encodeURIComponent(selectedDate)}` : '/briefing',
       bookmarks: '/bookmarks',
       channels: '/channels',
     }
@@ -524,6 +585,17 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
+  const selectBriefingDate = (nextDate: string) => {
+    setSelectedDate(nextDate)
+    if (tab === 'briefing' && nextDate) {
+      try {
+        window.history.replaceState(null, '', `/briefing?date=${encodeURIComponent(nextDate)}`)
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   const stepBriefingDate = (delta: number) => {
     const dates = briefingData?.dates || []
     if (!dates.length) return
@@ -531,7 +603,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     if (idx === -1) return
     const nextIdx = idx - delta
     if (nextIdx >= 0 && nextIdx < dates.length) {
-      setSelectedDate(dates[nextIdx])
+      selectBriefingDate(dates[nextIdx])
     }
   }
 
@@ -561,11 +633,14 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
             boxShadow: 'var(--g-shadow)',
           }}
         >
-          <div
-            className="w-11 h-11 rounded-xl mx-auto flex items-center justify-center"
-            style={{ backgroundColor: 'var(--g-subtle)' }}
-          >
-            <Lock className="w-5 h-5" style={{ color: 'var(--g-ink)' }} />
+          <div className="flex items-center justify-center gap-2.5">
+            <BrandLogo size={42} variant={theme} />
+            <div
+              className="w-8 h-8 rounded-full flex items-center justify-center"
+              style={{ backgroundColor: 'var(--g-subtle)' }}
+            >
+              <Lock className="w-4 h-4" style={{ color: 'var(--g-ink)' }} />
+            </div>
           </div>
           <div className="space-y-1.5">
             <h1 className="font-editorial text-2xl font-semibold tracking-[-0.02em]">{siteTitle}</h1>
@@ -701,7 +776,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
 
           {/* Editorial Body Prose */}
           <div
-            onClick={() => setDrawerItem(item)}
+            onClick={() => openDrawer(item)}
             className={`mt-3.5 whitespace-pre-wrap break-words max-w-[64ch] cursor-pointer ${
               comfortable ? 'text-[16px] leading-[1.85]' : 'text-[15px] leading-[1.76]'
             }`}
@@ -750,10 +825,10 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
             className="mt-4 pt-3 flex items-center justify-between gap-3 text-[13px]"
             style={{ borderTop: '1px solid var(--g-rule)' }}
           >
-            <div className="flex items-center gap-5" style={{ color: 'var(--g-muted)' }}>
+            <div className="flex flex-wrap items-center gap-4 sm:gap-5" style={{ color: 'var(--g-muted)' }}>
               <button
                 type="button"
-                onClick={() => setDrawerItem(item)}
+                onClick={() => openDrawer(item)}
                 className="inline-flex items-center gap-1.5 opacity-80 group-hover:opacity-100 hover:opacity-100 gallery-transition"
               >
                 <FileText className="w-3.5 h-3.5" />
@@ -767,6 +842,14 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               >
                 <Bookmark className={`w-3.5 h-3.5 ${saved ? 'fill-current' : ''}`} />
                 <span>{saved ? '已收藏' : '收藏'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShareTarget({ kind: 'post', item })}
+                className="inline-flex items-center gap-1.5 opacity-80 group-hover:opacity-100 hover:opacity-100 gallery-transition"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>分享</span>
               </button>
               <button
                 type="button"
@@ -839,23 +922,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               }}
               className="flex items-center gap-2.5 text-left group shrink-0"
             >
-              <svg width="26" height="26" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-                <rect
-                  x="1.5"
-                  y="1.5"
-                  width="25"
-                  height="25"
-                  rx="7"
-                  fill="var(--g-ink)"
-                />
-                <path
-                  d="M7.5 15.5H11L13.2 9.2L15.6 18.8L17.9 13.5H20.5"
-                  stroke="var(--g-paper)"
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+              <BrandLogo size={28} variant={theme} />
               <span className="font-editorial text-[21px] font-semibold tracking-[-0.025em]">
                 {siteTitle}
               </span>
@@ -1054,7 +1121,19 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                         )}
                       </div>
 
-                      <div className="shrink-0">
+                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setShareTarget({ kind: 'briefing', briefing: currentBriefing })}
+                          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-[13.5px] font-medium gallery-transition hover:opacity-90 whitespace-nowrap"
+                          style={{
+                            border: '1px solid var(--g-edition-rule)',
+                            color: 'var(--g-edition-ink)',
+                          }}
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>分享简报</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => switchTab('briefing')}
@@ -1416,7 +1495,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                 </button>
                 <select
                   value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
+                  onChange={(e) => selectBriefingDate(e.target.value)}
                   aria-label="选择简报日期"
                   className="px-3.5 py-2 rounded-full text-[13.5px] font-medium tabular-nums focus:outline-none"
                   style={{
@@ -1443,16 +1522,33 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                 </button>
               </div>
 
-              <button
-                type="button"
-                disabled={generatingBriefing}
-                onClick={handleGenerateBriefing}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13.5px] font-medium gallery-transition disabled:opacity-60"
-                style={{ backgroundColor: 'var(--g-ink)', color: 'var(--g-paper)' }}
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                {generatingBriefing ? '正在撰稿...' : '生成 AI 简报'}
-              </button>
+              <div className="flex items-center gap-2">
+                {currentBriefing && (
+                  <button
+                    type="button"
+                    onClick={() => setShareTarget({ kind: 'briefing', briefing: currentBriefing })}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13.5px] font-medium gallery-transition"
+                    style={{
+                      backgroundColor: 'var(--g-paper)',
+                      border: '1px solid var(--g-rule)',
+                      color: 'var(--g-ink)',
+                    }}
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    分享简报
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={generatingBriefing}
+                  onClick={handleGenerateBriefing}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13.5px] font-medium gallery-transition disabled:opacity-60"
+                  style={{ backgroundColor: 'var(--g-ink)', color: 'var(--g-paper)' }}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {generatingBriefing ? '正在撰稿...' : '生成 AI 简报'}
+                </button>
+              </div>
             </div>
 
             {/* Archival Paper Broadsheet Sheet */}
@@ -1507,21 +1603,32 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                       涵盖 {currentBriefing.source_count} 个频道 · 收录 {currentBriefing.message_count} 条动态
                       {currentBriefing.model_used ? ` · ${currentBriefing.model_used}` : ''}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        copyContent(
-                          `briefing-${currentBriefing.briefing_date}`,
-                          `# ${currentBriefing.title}\n\n${currentBriefing.lead}\n\n${currentBriefing.content}`,
-                          '已复制简报 Markdown',
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 font-medium hover:underline"
-                      style={{ color: 'var(--g-accent)' }}
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      复制 Markdown
-                    </button>
+                    <div className="flex items-center gap-4">
+                      <button
+                        type="button"
+                        onClick={() => setShareTarget({ kind: 'briefing', briefing: currentBriefing })}
+                        className="inline-flex items-center gap-1.5 font-medium hover:underline"
+                        style={{ color: 'var(--g-accent)' }}
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        生成分享卡片
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyContent(
+                            `briefing-${currentBriefing.briefing_date}`,
+                            `# ${currentBriefing.title}\n\n${currentBriefing.lead}\n\n${currentBriefing.content}`,
+                            '已复制简报 Markdown',
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 font-medium hover:underline"
+                        style={{ color: 'var(--g-muted)' }}
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        复制 Markdown
+                      </button>
+                    </div>
                   </div>
                 </header>
 
@@ -1812,7 +1919,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                     type="button"
                     onClick={() => {
                       setSearchOpen(false)
-                      setDrawerItem(it)
+                      openDrawer(it)
                     }}
                     className="w-full text-left px-3 py-2.5 rounded-xl gallery-transition"
                     style={{ backgroundColor: 'transparent' }}
@@ -1844,7 +1951,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
       {drawerItem && (
         <div
           className="fixed inset-0 z-50 flex justify-end bg-black/35 backdrop-blur-[2px]"
-          onClick={() => setDrawerItem(null)}
+          onClick={closeDrawer}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1866,7 +1973,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setDrawerItem(null)}
+                onClick={closeDrawer}
                 className="p-2 rounded-full gallery-transition"
                 style={{ backgroundColor: 'var(--g-subtle)', color: 'var(--g-muted)' }}
                 aria-label="关闭阅读抽屉"
@@ -1927,6 +2034,15 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setShareTarget({ kind: 'post', item: drawerItem })}
+                className="inline-flex items-center gap-1.5 font-medium"
+                style={{ color: 'var(--g-accent)' }}
+              >
+                <Share2 className="w-4 h-4" />
+                分享卡片
+              </button>
+              <button
+                type="button"
                 onClick={() => copyContent(drawerItem.id, drawerItem.content)}
                 className="inline-flex items-center gap-1.5 font-medium"
                 style={{ color: 'var(--g-ink)' }}
@@ -1949,6 +2065,17 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* ==================== EDITORIAL SHARE SHEET MODAL ==================== */}
+      {shareTarget && (
+        <ShareSheetModal
+          target={shareTarget}
+          siteTitle={siteTitle}
+          initialTheme={theme}
+          onClose={() => setShareTarget(null)}
+          notify={notify}
+        />
       )}
     </div>
   )

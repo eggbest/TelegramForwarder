@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="sealBg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1E1B"/>
+      <stop offset="100%" stop-color="#0E0E0D"/>
+    </linearGradient>
+    <linearGradient id="goldFold" x1="20" y1="30" x2="50" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E7C88B"/>
+      <stop offset="100%" stop-color="#C69C53"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#sealBg)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke="#F6F5F0" stroke-opacity="0.14" stroke-width="1.5"/>
+  <!-- Upper ivory paper-dispatch fold -->
+  <path d="M16 27.5L47.5 16.5L36.5 34.5L16 27.5Z" fill="#F6F5F0"/>
+  <!-- Lower warm gold editorial prism fold -->
+  <path d="M26.5 31.2L36.5 34.5L32.8 48.2L26.5 31.2Z" fill="url(#goldFold)"/>
+  <!-- Precision signal pulse arc -->
+  <path d="M40.5 41.5C43.2 40.3 45.4 38.1 46.6 35.4" stroke="#E7C88B" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="46.5" cy="45.5" r="2.2" fill="#E7C88B"/>
+</svg>
