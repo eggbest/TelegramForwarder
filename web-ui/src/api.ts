@@ -6,6 +6,7 @@ import type {
   AuthStatus,
   ChatItem,
   DailyBriefingItem,
+  EmailSettingsData,
   MediaTypesConfig,
   MetaData,
   OpenAIOAuthStatus,
@@ -49,23 +50,84 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  // Auth
+  // Auth & Email Verification
   getAuthStatus: () => request<AuthStatus>('/api/v1/auth/status'),
   login: (username: string, password: string) =>
-    request<{ success: boolean; username: string }>('/api/v1/auth/login', {
+    request<{ success: boolean } & AuthStatus>('/api/v1/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
   register: (username: string, password: string, confirm_password: string) =>
-    request<{ success: boolean; username: string }>('/api/v1/auth/register', {
+    request<{ success: boolean } & AuthStatus>('/api/v1/auth/register', {
       method: 'POST',
       body: JSON.stringify({ username, password, confirm_password }),
+    }),
+  sendEmailCode: (email: string, purpose: 'login' | 'register' | 'bind' | 'reset') =>
+    request<{ success: boolean; message: string; cooldown: number }>('/api/v1/auth/email/send-code', {
+      method: 'POST',
+      body: JSON.stringify({ email, purpose }),
+    }),
+  verifyEmailLogin: (email: string, code: string) =>
+    request<{ success: boolean } & AuthStatus>('/api/v1/auth/email/verify-login', {
+      method: 'POST',
+      body: JSON.stringify({ email, code }),
+    }),
+  registerWithEmail: (payload: {
+    email: string
+    code: string
+    username?: string
+    password: string
+    confirm_password: string
+  }) =>
+    request<{ success: boolean } & AuthStatus>('/api/v1/auth/email/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  bindEmail: (email: string, code: string) =>
+    request<{ success: boolean } & AuthStatus>('/api/v1/auth/email/bind', {
+      method: 'POST',
+      body: JSON.stringify({ email, code }),
+    }),
+  resetPasswordWithEmail: (payload: {
+    email: string
+    code: string
+    new_password: string
+    confirm_password: string
+  }) =>
+    request<{ success: boolean; message: string }>('/api/v1/auth/email/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   logout: () => request<{ success: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
   changePassword: (current_password: string, new_password: string, confirm_password: string) =>
     request<{ success: boolean; message: string }>('/api/v1/auth/change-password', {
       method: 'POST',
       body: JSON.stringify({ current_password, new_password, confirm_password }),
+    }),
+
+  // Email Delivery Settings (Admin)
+  getEmailSettings: () => request<EmailSettingsData>('/api/v1/email-settings'),
+  updateEmailSettings: (payload: Record<string, unknown>) =>
+    request<EmailSettingsData>('/api/v1/email-settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testEmailSettings: (to_email: string) =>
+    request<{ success: boolean; message: string }>('/api/v1/email-settings/test', {
+      method: 'POST',
+      body: JSON.stringify({ to_email }),
+    }),
+
+  // Cloud Bookmarks (Authenticated)
+  listBookmarks: () => request<{ items: StreamItem[] }>('/api/v1/bookmarks'),
+  saveBookmark: (item: StreamItem) =>
+    request<{ success: boolean }>('/api/v1/bookmarks', {
+      method: 'POST',
+      body: JSON.stringify({ item_id: item.id, snapshot: item }),
+    }),
+  deleteBookmark: (itemId: string) =>
+    request<{ success: boolean }>(`/api/v1/bookmarks/${encodeURIComponent(itemId)}`, {
+      method: 'DELETE',
     }),
 
   // Overview & Meta

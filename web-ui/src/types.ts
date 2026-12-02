@@ -2,7 +2,29 @@ export interface AuthStatus {
   initialized: boolean
   authenticated: boolean
   username: string | null
+  email?: string | null
+  email_verified?: boolean
+  role?: 'admin' | 'reader' | null
+  display_name?: string | null
+  email_enabled?: boolean
+  allow_email_registration?: boolean
   version: string
+}
+
+export interface EmailSettingsData {
+  enabled: boolean
+  configured: boolean
+  provider: 'smtp' | 'resend'
+  allow_email_registration: boolean
+  smtp_host: string
+  smtp_port: number
+  smtp_user: string
+  has_smtp_pass: boolean
+  smtp_use_ssl: boolean
+  smtp_use_tls: boolean
+  has_resend_api_key: boolean
+  from_email: string
+  from_name: string
 }
 
 export interface ChatItem {

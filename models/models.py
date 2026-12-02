@@ -243,8 +243,40 @@ class User(Base):
     __tablename__ = 'users'
 
     id = Column(Integer, primary_key=True)
-    username = Column(String, nullable=False)  
-    password = Column(String, nullable=False)  
+    username = Column(String, nullable=False)
+    password = Column(String, nullable=False)
+    email = Column(String, nullable=True, index=True)
+    email_verified = Column(Boolean, default=False)
+    role = Column(String(16), default='admin')  # 'admin' | 'reader'
+    display_name = Column(String(64), nullable=True)
+    created_at = Column(String, nullable=True)
+
+
+class EmailVerificationCode(Base):
+    __tablename__ = 'email_verification_codes'
+
+    id = Column(Integer, primary_key=True)
+    email = Column(String, nullable=False, index=True)
+    purpose = Column(String(24), nullable=False)  # login | register | bind | reset
+    code_hash = Column(String(128), nullable=False)
+    attempts = Column(Integer, default=0)
+    used = Column(Boolean, default=False)
+    expires_at = Column(String, nullable=False)
+    created_at = Column(String, nullable=False)
+
+
+class UserBookmark(Base):
+    __tablename__ = 'user_bookmarks'
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    item_id = Column(String(64), nullable=False, index=True)
+    snapshot_json = Column(String, nullable=False)
+    created_at = Column(String, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint('user_id', 'item_id', name='unique_user_bookmark'),
+    )
 
 
 class AuditLog(Base):
@@ -488,6 +520,30 @@ def migrate_db(engine):
                     logging.info(f'已添加列: {column}')
                 except Exception as e:
                     logging.error(f'添加列 {column} 时出错: {str(e)}')
+
+        # 迁移 users 表新增邮箱认证与角色列（兼容已有管理员账号）
+        if 'users' in existing_tables:
+            user_columns = {col['name'] for col in inspector.get_columns('users')}
+            users_new_columns = {
+                'email': 'ALTER TABLE users ADD COLUMN email VARCHAR',
+                'email_verified': 'ALTER TABLE users ADD COLUMN email_verified BOOLEAN DEFAULT 0',
+                'role': "ALTER TABLE users ADD COLUMN role VARCHAR(16) DEFAULT 'admin'",
+                'display_name': 'ALTER TABLE users ADD COLUMN display_name VARCHAR(64)',
+                'created_at': 'ALTER TABLE users ADD COLUMN created_at VARCHAR',
+            }
+            for column, sql in users_new_columns.items():
+                if column not in user_columns:
+                    try:
+                        connection.execute(text(sql))
+                        connection.commit()
+                        logging.info(f'已为 users 表添加列: {column}')
+                    except Exception as e:
+                        logging.error(f'为 users 表添加列 {column} 时出错: {str(e)}')
+            try:
+                connection.execute(text("UPDATE users SET role = 'admin' WHERE role IS NULL OR role = ''"))
+                connection.commit()
+            except Exception:
+                pass
 
         #先检查forward_rules表的列的forward_mode是否存在
         if 'forward_mode' not in forward_rules_columns:

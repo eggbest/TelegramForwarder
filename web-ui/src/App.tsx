@@ -28,10 +28,11 @@ import { RuleEditor } from './components/RuleEditor'
 import { RulesView } from './components/RulesView'
 import { SandboxView } from './components/SandboxView'
 import { SettingsView } from './components/SettingsView'
+import { StandaloneArticlePage } from './components/StandaloneArticlePage'
 import { SystemView } from './components/SystemView'
 import type { AuthStatus, ChatItem, MetaData, OverviewData, RuleSummary } from './types'
 
-type AppMode = 'front' | 'admin'
+type AppMode = 'front' | 'admin' | 'article'
 
 type PageKey =
   | 'overview'
@@ -51,30 +52,38 @@ const PAGE_LABELS: Record<PageKey, string> = {
   ai_providers: 'AI 渠道与认证',
   chats: '聊天管理',
   system: '系统与日志',
-  settings: '备份与安全',
+  settings: '站点、邮件与安全',
 }
 
-function resolveInitialLocation(): { mode: AppMode; frontTab: ReaderTab } {
-  const path = (window.location.pathname || '/').toLowerCase()
+function resolveInitialLocation(): { mode: AppMode; frontTab: ReaderTab; articleId: string | null } {
+  const rawPath = window.location.pathname || '/'
+  const path = rawPath.toLowerCase()
   if (path.startsWith('/admin')) {
-    return { mode: 'admin', frontTab: 'stream' }
+    return { mode: 'admin', frontTab: 'stream', articleId: null }
+  }
+  if (path.startsWith('/article/')) {
+    const id = decodeURIComponent(rawPath.slice('/article/'.length).replace(/\/+$/, ''))
+    if (id) {
+      return { mode: 'article', frontTab: 'stream', articleId: id }
+    }
   }
   if (path.startsWith('/briefing')) {
-    return { mode: 'front', frontTab: 'briefing' }
+    return { mode: 'front', frontTab: 'briefing', articleId: null }
   }
   if (path.startsWith('/bookmarks')) {
-    return { mode: 'front', frontTab: 'bookmarks' }
+    return { mode: 'front', frontTab: 'bookmarks', articleId: null }
   }
   if (path.startsWith('/channels')) {
-    return { mode: 'front', frontTab: 'channels' }
+    return { mode: 'front', frontTab: 'channels', articleId: null }
   }
-  return { mode: 'front', frontTab: 'stream' }
+  return { mode: 'front', frontTab: 'stream', articleId: null }
 }
 
 export default function App() {
   const initialLoc = resolveInitialLocation()
   const [mode, setMode] = useState<AppMode>(initialLoc.mode)
   const [frontTab, setFrontTab] = useState<ReaderTab>(initialLoc.frontTab)
+  const [articleId, setArticleId] = useState<string | null>(initialLoc.articleId)
 
   const [auth, setAuth] = useState<AuthStatus | null>(null)
   const [page, setPage] = useState<PageKey>('overview')
@@ -127,17 +136,20 @@ export default function App() {
     loadAuth()
   }, [loadAuth])
 
+  const isAdmin = Boolean(auth?.authenticated && (auth.role || 'admin') === 'admin')
+
   useEffect(() => {
-    if (mode === 'admin' && auth?.authenticated) {
+    if (mode === 'admin' && isAdmin) {
       loadWorkspaceData()
     }
-  }, [mode, auth?.authenticated, loadWorkspaceData])
+  }, [mode, isAdmin, loadWorkspaceData])
 
   useEffect(() => {
     const onPopState = () => {
       const loc = resolveInitialLocation()
       setMode(loc.mode)
       setFrontTab(loc.frontTab)
+      setArticleId(loc.articleId)
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
@@ -165,8 +177,21 @@ export default function App() {
 
   const handleLogout = async () => {
     await api.logout()
-    setAuth((prev) => (prev ? { ...prev, authenticated: false, username: null } : prev))
+    setAuth((prev) =>
+      prev
+        ? {
+            ...prev,
+            authenticated: false,
+            username: null,
+            email: null,
+            email_verified: false,
+            role: null,
+            display_name: null,
+          }
+        : prev,
+    )
     setEditingRuleId(null)
+    notify('已退出登录')
   }
 
   const toastBanner = toast && (
@@ -181,13 +206,34 @@ export default function App() {
     </div>
   )
 
+  // ==================== STANDALONE IMMERSIVE ARTICLE TAB (/article/:id) ====================
+  if (mode === 'article' && articleId) {
+    return (
+      <>
+        <StandaloneArticlePage
+          articleId={articleId}
+          auth={auth}
+          onBackToHome={() => {
+            setArticleId(null)
+            switchToFront('stream')
+          }}
+          notify={notify}
+        />
+        {toastBanner}
+      </>
+    )
+  }
+
   // ==================== PUBLIC READER FRONTEND ====================
   if (mode === 'front') {
     return (
       <>
         <ReaderFrontView
-          isAdmin={Boolean(auth?.authenticated)}
+          auth={auth}
+          isAdmin={isAdmin}
           initialTab={frontTab}
+          onAuthUpdated={(next) => setAuth(next)}
+          onLogout={handleLogout}
           onOpenAdmin={switchToAdmin}
           notify={notify}
         />
@@ -210,14 +256,49 @@ export default function App() {
       <>
         <AuthView
           initialized={auth.initialized}
+          emailEnabled={Boolean(auth.email_enabled)}
           version={auth.version}
-          onAuthenticated={(username) =>
-            setAuth({ ...auth, initialized: true, authenticated: true, username })
-          }
+          onAuthenticated={(nextAuth) => setAuth(nextAuth)}
           onBackToFront={() => switchToFront('stream')}
         />
         {toastBanner}
       </>
+    )
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#f6f8fa] px-4">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-sm p-8 text-center space-y-5">
+          <div className="flex justify-center">
+            <BrandLogo size={44} variant="admin" className="rounded-[12px]" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-bold text-slate-900">当前账号为前台阅读成员</h1>
+            <p className="text-sm text-slate-500 leading-relaxed">
+              您已登录为 <strong className="text-slate-700">{auth.email || auth.username}</strong>
+              ，管理后台仅限管理员访问。
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => switchToFront('stream')}
+              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium transition"
+            >
+              返回前台信息流
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium transition"
+            >
+              切换管理员账号
+            </button>
+          </div>
+        </div>
+        {toastBanner}
+      </div>
     )
   }
 
@@ -259,7 +340,7 @@ export default function App() {
     },
     { key: 'chats', label: '聊天管理', icon: MessageSquare },
     { key: 'system', label: '系统与日志', icon: Activity },
-    { key: 'settings', label: '备份与安全', icon: Shield },
+    { key: 'settings', label: '站点、邮件与安全', icon: Shield },
   ]
 
   const navigate = (target: PageKey) => {
@@ -567,6 +648,8 @@ export default function App() {
           {page === 'settings' && (
             <SettingsView
               username={auth.username || 'admin'}
+              auth={auth}
+              onAuthUpdated={(next) => setAuth(next)}
               onRefreshAll={loadWorkspaceData}
               notify={notify}
             />

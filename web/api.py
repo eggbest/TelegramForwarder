@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -13,7 +15,7 @@ import jwt
 import pytz
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import desc
+from sqlalchemy import desc, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -48,6 +50,7 @@ from models.models import (
     AuditLog,
     Chat,
     DailyBriefing,
+    EmailVerificationCode,
     ForwardRule,
     ForwardedMessageMapping,
     Keyword,
@@ -58,6 +61,7 @@ from models.models import (
     ReplaceRule,
     RuleSync,
     User,
+    UserBookmark,
     get_session,
 )
 from utils.constants import DEFAULT_AI_MODEL, DEFAULT_AI_PROMPT, DEFAULT_SUMMARY_PROMPT, DEFAULT_TIMEZONE
@@ -68,7 +72,17 @@ from utils.settings import (
     load_media_extensions,
     load_summary_times,
 )
-from version import VERSION
+from version import VERSION, WEB_SITE_URL
+from web.mailer import (
+    is_email_delivery_configured,
+    is_valid_email,
+    load_email_settings,
+    normalize_email,
+    save_email_settings,
+    send_email,
+    send_verification_code_email,
+    serialize_email_settings_public,
+)
 from web.telegraph import fetch_signed_media, fetch_telegraph_article
 
 logger = logging.getLogger(__name__)
@@ -136,11 +150,25 @@ def get_optional_user(request: Request) -> Optional[User]:
         session.close()
 
 
+def require_authenticated_user(user: Optional[User] = Depends(get_optional_user)) -> User:
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="未登录或会话已过期",
+        )
+    return user
+
+
 def require_user(user: Optional[User] = Depends(get_optional_user)) -> User:
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="未登录或会话已过期",
+        )
+    if (getattr(user, "role", None) or "admin") != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="当前账号为普通阅读成员，仅管理员可访问后台控制台",
         )
     return user
 
@@ -629,6 +657,198 @@ class OpenAIOAuthImportRequest(BaseModel):
     account_id: Optional[str] = None
 
 
+# -------------------- Auth & Email Verification Helpers --------------------
+
+def _serialize_user_auth(user: Optional[User], has_user: bool) -> Dict[str, Any]:
+    email_cfg = load_email_settings()
+    return {
+        "initialized": has_user,
+        "authenticated": user is not None,
+        "username": user.username if user else None,
+        "email": (getattr(user, "email", None) or None) if user else None,
+        "email_verified": bool(getattr(user, "email_verified", False)) if user else False,
+        "role": (getattr(user, "role", None) or "admin") if user else None,
+        "display_name": (getattr(user, "display_name", None) or user.username) if user else None,
+        "email_enabled": is_email_delivery_configured(email_cfg),
+        "allow_email_registration": bool(email_cfg.get("allow_email_registration", True)),
+        "version": VERSION,
+    }
+
+
+def _set_auth_cookie(response: Response, username: str) -> None:
+    token = create_access_token(username)
+    response.set_cookie(
+        key="access_token",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+    )
+
+
+def _hash_otp_code(email_addr: str, purpose: str, code: str) -> str:
+    payload = f"{email_addr}:{purpose}:{code.strip()}".encode("utf-8")
+    return hmac.new(SECRET_KEY.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+
+def _generate_unique_username(session, base_hint: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9_.\-]", "", (base_hint or "").strip())[:24]
+    if len(clean) < 2:
+        clean = "reader"
+    candidate = clean
+    idx = 1
+    while session.query(User).filter(func.lower(User.username) == candidate.lower()).first():
+        suffix = f"_{idx}"
+        candidate = f"{clean[: max(1, 24 - len(suffix))]}{suffix}"
+        idx += 1
+    return candidate
+
+
+def _issue_email_code(session, email_addr: str, purpose: str) -> str:
+    now_utc = datetime.utcnow()
+    one_min_ago = (now_utc - timedelta(seconds=60)).strftime("%Y-%m-%d %H:%M:%S")
+    one_hour_ago = (now_utc - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+
+    recent = (
+        session.query(EmailVerificationCode)
+        .filter(
+            EmailVerificationCode.email == email_addr,
+            EmailVerificationCode.purpose == purpose,
+            EmailVerificationCode.created_at >= one_min_ago,
+        )
+        .order_by(desc(EmailVerificationCode.id))
+        .first()
+    )
+    if recent:
+        raise HTTPException(status_code=429, detail="验证码发送过于频繁，请 60 秒后再试")
+
+    hourly_count = (
+        session.query(EmailVerificationCode)
+        .filter(
+            EmailVerificationCode.email == email_addr,
+            EmailVerificationCode.created_at >= one_hour_ago,
+        )
+        .count()
+    )
+    if hourly_count >= 10:
+        raise HTTPException(status_code=429, detail="该邮箱本小时验证码请求已达上限，请稍后再试")
+
+    # Invalidate older unused codes for the same (email, purpose)
+    session.query(EmailVerificationCode).filter(
+        EmailVerificationCode.email == email_addr,
+        EmailVerificationCode.purpose == purpose,
+        EmailVerificationCode.used == False,  # noqa: E712
+    ).update({"used": True})
+
+    code = f"{secrets.randbelow(1000000):06d}"
+    row = EmailVerificationCode(
+        email=email_addr,
+        purpose=purpose,
+        code_hash=_hash_otp_code(email_addr, purpose, code),
+        attempts=0,
+        used=False,
+        expires_at=(now_utc + timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S"),
+        created_at=now_utc.strftime("%Y-%m-%d %H:%M:%S"),
+    )
+    session.add(row)
+    session.commit()
+    return code
+
+
+def _verify_and_consume_email_code(session, email_addr: str, purpose: str, raw_code: str) -> None:
+    code = re.sub(r"\s+", "", raw_code or "")
+    if not re.fullmatch(r"\d{6}", code):
+        raise HTTPException(status_code=400, detail="请输入 6 位数字验证码")
+
+    row = (
+        session.query(EmailVerificationCode)
+        .filter(
+            EmailVerificationCode.email == email_addr,
+            EmailVerificationCode.purpose == purpose,
+            EmailVerificationCode.used == False,  # noqa: E712
+        )
+        .order_by(desc(EmailVerificationCode.id))
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=400, detail="验证码不存在或已失效，请重新获取")
+
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    if row.expires_at < now_str:
+        row.used = True
+        session.commit()
+        raise HTTPException(status_code=400, detail="验证码已过期，请重新获取")
+
+    expected_hash = _hash_otp_code(email_addr, purpose, code)
+    if not hmac.compare_digest(row.code_hash, expected_hash):
+        row.attempts = int(row.attempts or 0) + 1
+        if row.attempts >= 5:
+            row.used = True
+            session.commit()
+            raise HTTPException(status_code=400, detail="验证码错误次数过多，已作废，请重新获取")
+        session.commit()
+        raise HTTPException(status_code=400, detail=f"验证码不正确（还可重试 {5 - row.attempts} 次）")
+
+    row.used = True
+    session.commit()
+
+
+class EmailCodeSendRequest(BaseModel):
+    email: str
+    purpose: str = "login"  # login | register | bind | reset
+
+
+class EmailCodeLoginRequest(BaseModel):
+    email: str
+    code: str
+
+
+class EmailRegisterRequest(BaseModel):
+    email: str
+    code: str
+    username: Optional[str] = None
+    password: str = Field(..., min_length=6)
+    confirm_password: str = Field(..., min_length=6)
+
+
+class EmailBindRequest(BaseModel):
+    email: str
+    code: str
+
+
+class EmailResetPasswordRequest(BaseModel):
+    email: str
+    code: str
+    new_password: str = Field(..., min_length=6)
+    confirm_password: str = Field(..., min_length=6)
+
+
+class EmailSettingsUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    provider: Optional[str] = None
+    allow_email_registration: Optional[bool] = None
+    smtp_host: Optional[str] = None
+    smtp_port: Optional[int] = None
+    smtp_user: Optional[str] = None
+    smtp_pass: Optional[str] = None
+    clear_smtp_pass: bool = False
+    smtp_use_ssl: Optional[bool] = None
+    smtp_use_tls: Optional[bool] = None
+    resend_api_key: Optional[str] = None
+    clear_resend_api_key: bool = False
+    from_email: Optional[str] = None
+    from_name: Optional[str] = None
+
+
+class EmailTestRequest(BaseModel):
+    to_email: str
+
+
+class BookmarkSaveRequest(BaseModel):
+    item_id: str = Field(..., min_length=1, max_length=64)
+    snapshot: Dict[str, Any]
+
+
 # -------------------- Auth Endpoints --------------------
 
 @api_router.get("/auth/status")
@@ -638,12 +858,7 @@ def auth_status(user: Optional[User] = Depends(get_optional_user)):
         has_user = session.query(User).count() > 0
     finally:
         session.close()
-    return {
-        "initialized": has_user,
-        "authenticated": user is not None,
-        "username": user.username if user else None,
-        "version": VERSION,
-    }
+    return _serialize_user_auth(user, has_user)
 
 
 @api_router.post("/auth/register")
@@ -654,45 +869,236 @@ def auth_register(payload: RegisterRequest, response: Response):
     session = get_session()
     try:
         if session.query(User).count() > 0:
-            raise HTTPException(status_code=403, detail="管理员账号已初始化，请直接登录")
+            raise HTTPException(status_code=403, detail="管理员账号已初始化，请直接登录或使用邮箱注册")
 
         user = User(
             username=payload.username.strip(),
             password=generate_password_hash(payload.password),
+            role="admin",
+            display_name=payload.username.strip(),
+            created_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
         )
         session.add(user)
         session.commit()
 
-        token = create_access_token(user.username)
-        response.set_cookie(
-            key="access_token",
-            value=token,
-            httponly=True,
-            samesite="lax",
-            max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        )
-        return {"success": True, "username": user.username}
+        _set_auth_cookie(response, user.username)
+        return {"success": True, **_serialize_user_auth(user, True)}
     finally:
         session.close()
 
 
 @api_router.post("/auth/login")
 def auth_login(payload: AuthCredentials, response: Response):
+    ident = payload.username.strip()
     session = get_session()
     try:
-        user = session.query(User).filter(User.username == payload.username.strip()).first()
+        user = session.query(User).filter(User.username == ident).first()
+        if not user and is_valid_email(ident):
+            user = (
+                session.query(User)
+                .filter(func.lower(User.email) == normalize_email(ident))
+                .first()
+            )
         if not user or not check_password_hash(user.password, payload.password):
-            raise HTTPException(status_code=401, detail="用户名或密码错误")
+            raise HTTPException(status_code=401, detail="用户名/邮箱或密码错误")
 
-        token = create_access_token(user.username)
-        response.set_cookie(
-            key="access_token",
-            value=token,
-            httponly=True,
-            samesite="lax",
-            max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        _set_auth_cookie(response, user.username)
+        return {"success": True, **_serialize_user_auth(user, True)}
+    finally:
+        session.close()
+
+
+@api_router.post("/auth/email/send-code")
+async def auth_send_email_code(
+    payload: EmailCodeSendRequest,
+    user: Optional[User] = Depends(get_optional_user),
+):
+    purpose = (payload.purpose or "login").strip().lower()
+    if purpose not in ("login", "register", "bind", "reset"):
+        raise HTTPException(status_code=400, detail="不支持的验证用途")
+
+    email_addr = normalize_email(payload.email)
+    if not is_valid_email(email_addr):
+        raise HTTPException(status_code=400, detail="请输入有效的电子邮箱地址")
+
+    email_cfg = load_email_settings()
+    if not is_email_delivery_configured(email_cfg):
+        raise HTTPException(
+            status_code=503,
+            detail="站点尚未配置邮件发信服务，请管理员前往后台「备份与安全」配置 SMTP 或 Resend",
         )
-        return {"success": True, "username": user.username}
+
+    session = get_session()
+    try:
+        existing = session.query(User).filter(func.lower(User.email) == email_addr).first()
+        if purpose == "register":
+            if not email_cfg.get("allow_email_registration", True):
+                raise HTTPException(status_code=403, detail="站点当前未开放新用户邮箱注册")
+            if existing:
+                raise HTTPException(status_code=409, detail="该邮箱已被注册，请直接选择邮箱登录")
+        elif purpose == "login":
+            if not existing and not email_cfg.get("allow_email_registration", True):
+                raise HTTPException(status_code=404, detail="该邮箱尚未绑定任何账号")
+        elif purpose == "reset":
+            if not existing:
+                raise HTTPException(status_code=404, detail="未找到绑定该邮箱的账号")
+        elif purpose == "bind":
+            if not user:
+                raise HTTPException(status_code=401, detail="请先登录后再绑定邮箱")
+            if existing and existing.id != user.id:
+                raise HTTPException(status_code=409, detail="该邮箱已被其他账号绑定")
+
+        code = _issue_email_code(session, email_addr, purpose)
+    finally:
+        session.close()
+
+    site = _load_site_settings()
+    try:
+        await send_verification_code_email(
+            to_email=email_addr,
+            code=code,
+            purpose=purpose,
+            site_title=site.get("title") or "Signal",
+            site_url=WEB_SITE_URL or "",
+        )
+    except Exception as e:
+        logger.error(f"发送邮箱验证码失败 ({email_addr}): {e}")
+        raise HTTPException(status_code=502, detail=f"发送验证邮件失败: {str(e)[:160]}")
+
+    return {"success": True, "message": "6 位验证码已发送至您的邮箱，10 分钟内有效", "cooldown": 60}
+
+
+@api_router.post("/auth/email/verify-login")
+def auth_email_verify_login(payload: EmailCodeLoginRequest, response: Response):
+    email_addr = normalize_email(payload.email)
+    if not is_valid_email(email_addr):
+        raise HTTPException(status_code=400, detail="请输入有效的电子邮箱地址")
+
+    email_cfg = load_email_settings()
+    session = get_session()
+    try:
+        _verify_and_consume_email_code(session, email_addr, "login", payload.code)
+
+        user = session.query(User).filter(func.lower(User.email) == email_addr).first()
+        if not user:
+            if not email_cfg.get("allow_email_registration", True):
+                raise HTTPException(status_code=403, detail="站点当前未开放新用户邮箱注册")
+            prefix = email_addr.split("@")[0]
+            uname = _generate_unique_username(session, prefix)
+            user = User(
+                username=uname,
+                password=generate_password_hash(secrets.token_urlsafe(24)),
+                email=email_addr,
+                email_verified=True,
+                role="reader",
+                display_name=prefix[:32] or uname,
+                created_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+            )
+            session.add(user)
+            session.commit()
+        else:
+            if not user.email_verified:
+                user.email_verified = True
+                session.commit()
+
+        _set_auth_cookie(response, user.username)
+        return {"success": True, **_serialize_user_auth(user, True)}
+    finally:
+        session.close()
+
+
+@api_router.post("/auth/email/register")
+def auth_email_register(payload: EmailRegisterRequest, response: Response):
+    email_addr = normalize_email(payload.email)
+    if not is_valid_email(email_addr):
+        raise HTTPException(status_code=400, detail="请输入有效的电子邮箱地址")
+    if payload.password != payload.confirm_password:
+        raise HTTPException(status_code=400, detail="两次输入的密码不一致")
+
+    email_cfg = load_email_settings()
+    if not email_cfg.get("allow_email_registration", True):
+        raise HTTPException(status_code=403, detail="站点当前未开放新用户邮箱注册")
+
+    session = get_session()
+    try:
+        if session.query(User).filter(func.lower(User.email) == email_addr).first():
+            raise HTTPException(status_code=409, detail="该邮箱已被注册，请直接登录")
+
+        _verify_and_consume_email_code(session, email_addr, "register", payload.code)
+
+        desired = (payload.username or "").strip() or email_addr.split("@")[0]
+        uname = _generate_unique_username(session, desired)
+        is_first_user = session.query(User).count() == 0
+        user = User(
+            username=uname,
+            password=generate_password_hash(payload.password),
+            email=email_addr,
+            email_verified=True,
+            role="admin" if is_first_user else "reader",
+            display_name=(payload.username or "").strip()[:32] or uname,
+            created_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        session.add(user)
+        session.commit()
+
+        _set_auth_cookie(response, user.username)
+        return {"success": True, **_serialize_user_auth(user, True)}
+    finally:
+        session.close()
+
+
+@api_router.post("/auth/email/bind")
+def auth_email_bind(
+    payload: EmailBindRequest,
+    user: User = Depends(require_authenticated_user),
+):
+    email_addr = normalize_email(payload.email)
+    if not is_valid_email(email_addr):
+        raise HTTPException(status_code=400, detail="请输入有效的电子邮箱地址")
+
+    session = get_session()
+    try:
+        taken = (
+            session.query(User)
+            .filter(func.lower(User.email) == email_addr, User.id != user.id)
+            .first()
+        )
+        if taken:
+            raise HTTPException(status_code=409, detail="该邮箱已被其他账号绑定")
+
+        _verify_and_consume_email_code(session, email_addr, "bind", payload.code)
+
+        db_user = session.query(User).filter(User.id == user.id).first()
+        if not db_user:
+            raise HTTPException(status_code=404, detail="账号不存在")
+        db_user.email = email_addr
+        db_user.email_verified = True
+        session.commit()
+        return {"success": True, **_serialize_user_auth(db_user, True)}
+    finally:
+        session.close()
+
+
+@api_router.post("/auth/email/reset-password")
+def auth_email_reset_password(payload: EmailResetPasswordRequest):
+    email_addr = normalize_email(payload.email)
+    if not is_valid_email(email_addr):
+        raise HTTPException(status_code=400, detail="请输入有效的电子邮箱地址")
+    if payload.new_password != payload.confirm_password:
+        raise HTTPException(status_code=400, detail="两次输入的新密码不一致")
+
+    session = get_session()
+    try:
+        db_user = session.query(User).filter(func.lower(User.email) == email_addr).first()
+        if not db_user:
+            raise HTTPException(status_code=404, detail="未找到绑定该邮箱的账号")
+
+        _verify_and_consume_email_code(session, email_addr, "reset", payload.code)
+
+        db_user.password = generate_password_hash(payload.new_password)
+        db_user.email_verified = True
+        session.commit()
+        return {"success": True, "message": "密码已重置，请使用新密码登录"}
     finally:
         session.close()
 
@@ -704,7 +1110,10 @@ def auth_logout(response: Response):
 
 
 @api_router.post("/auth/change-password")
-def auth_change_password(payload: ChangePasswordRequest, user: User = Depends(require_user)):
+def auth_change_password(
+    payload: ChangePasswordRequest,
+    user: User = Depends(require_authenticated_user),
+):
     if payload.new_password != payload.confirm_password:
         raise HTTPException(status_code=400, detail="两次输入的新密码不一致")
 
@@ -717,6 +1126,114 @@ def auth_change_password(payload: ChangePasswordRequest, user: User = Depends(re
         db_user.password = generate_password_hash(payload.new_password)
         session.commit()
         return {"success": True, "message": "密码修改成功"}
+    finally:
+        session.close()
+
+
+# -------------------- Email Delivery Settings (Admin) & Cloud Bookmarks --------------------
+
+@api_router.get("/email-settings")
+def get_email_settings(user: User = Depends(require_user)):
+    return serialize_email_settings_public()
+
+
+@api_router.put("/email-settings")
+def update_email_settings(payload: EmailSettingsUpdate, user: User = Depends(require_user)):
+    patch = payload.model_dump(exclude_none=True)
+    if "from_email" in patch and patch["from_email"] and not is_valid_email(patch["from_email"]):
+        raise HTTPException(status_code=400, detail="发件人邮箱格式无效")
+    return save_email_settings(patch)
+
+
+@api_router.post("/email-settings/test")
+async def test_email_delivery(payload: EmailTestRequest, user: User = Depends(require_user)):
+    to_email = normalize_email(payload.to_email)
+    if not is_valid_email(to_email):
+        raise HTTPException(status_code=400, detail="请输入有效的测试收件邮箱")
+    site = _load_site_settings()
+    site_title = site.get("title") or "Signal"
+    try:
+        await send_email(
+            to_email=to_email,
+            subject=f"[{site_title}] 邮件发信连通性测试",
+            html_body=(
+                f"<p>您好，这是一封来自 <strong>{site_title}</strong> 的测试邮件。</p>"
+                f"<p>如果您收到此邮件，说明 SMTP / Resend 发信配置已经正常工作，可以启用邮箱验证与邮箱登录功能。</p>"
+            ),
+            text_body=f"您好，这是一封来自 {site_title} 的测试邮件。如果您收到此邮件，说明邮件发信配置已正常工作。",
+        )
+        return {"success": True, "message": f"测试邮件已发送至 {to_email}"}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"发信测试失败: {str(e)[:200]}")
+
+
+@api_router.get("/bookmarks")
+def list_user_bookmarks(user: User = Depends(require_authenticated_user)):
+    session = get_session()
+    try:
+        rows = (
+            session.query(UserBookmark)
+            .filter(UserBookmark.user_id == user.id)
+            .order_by(desc(UserBookmark.id))
+            .limit(200)
+            .all()
+        )
+        items = []
+        for r in rows:
+            try:
+                snap = json.loads(r.snapshot_json)
+                if isinstance(snap, dict):
+                    items.append(snap)
+            except Exception:
+                pass
+        return {"items": items}
+    finally:
+        session.close()
+
+
+@api_router.post("/bookmarks")
+def save_user_bookmark(
+    payload: BookmarkSaveRequest,
+    user: User = Depends(require_authenticated_user),
+):
+    session = get_session()
+    try:
+        existing = (
+            session.query(UserBookmark)
+            .filter(UserBookmark.user_id == user.id, UserBookmark.item_id == payload.item_id)
+            .first()
+        )
+        raw_json = json.dumps(payload.snapshot, ensure_ascii=False)
+        if existing:
+            existing.snapshot_json = raw_json
+        else:
+            session.add(
+                UserBookmark(
+                    user_id=user.id,
+                    item_id=payload.item_id,
+                    snapshot_json=raw_json,
+                    created_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+                )
+            )
+        session.commit()
+        return {"success": True}
+    finally:
+        session.close()
+
+
+@api_router.delete("/bookmarks/{item_id}")
+def delete_user_bookmark(
+    item_id: str,
+    user: User = Depends(require_authenticated_user),
+):
+    session = get_session()
+    try:
+        session.query(UserBookmark).filter(
+            UserBookmark.user_id == user.id,
+            UserBookmark.item_id == item_id,
+        ).delete()
+        session.commit()
+        return {"success": True}
     finally:
         session.close()
 

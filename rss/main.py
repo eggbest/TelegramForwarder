@@ -45,8 +45,8 @@ if (WEB_DIST_DIR / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(WEB_DIST_DIR / "assets")), name="web-assets")
 
 
-def _render_spa_html(request: Request, is_briefing: bool = False):
-    post_id = request.query_params.get("post")
+def _render_spa_html(request: Request, is_briefing: bool = False, article_id: str | None = None):
+    post_id = article_id or request.query_params.get("post")
     briefing_date = request.query_params.get("date")
     if not post_id and not is_briefing:
         return FileResponse(str(WEB_INDEX_FILE))
@@ -117,7 +117,15 @@ async def serve_spa_fallback(full_path: str, request: Request):
     if candidate.is_file() and WEB_DIST_DIR in candidate.resolve().parents:
         return FileResponse(str(candidate))
     if WEB_INDEX_FILE.is_file():
-        return _render_spa_html(request, is_briefing=full_path.lower().startswith("briefing"))
+        lower_path = full_path.lower().strip("/")
+        article_id = None
+        if lower_path.startswith("article/"):
+            article_id = full_path.strip("/").split("/", 1)[1].strip() or None
+        return _render_spa_html(
+            request,
+            is_briefing=lower_path.startswith("briefing"),
+            article_id=article_id,
+        )
     raise HTTPException(status_code=404, detail="Web UI not built")
 
 

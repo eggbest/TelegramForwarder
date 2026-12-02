@@ -1,23 +1,77 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Download, Globe, KeyRound, Save, Upload } from 'lucide-react'
+import {
+  CheckCircle2,
+  Download,
+  Globe,
+  KeyRound,
+  Mail,
+  Save,
+  Send,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react'
 import { api } from '../api'
+import type { AuthStatus, EmailSettingsData } from '../types'
 
 interface SettingsViewProps {
   username: string
+  auth: AuthStatus
+  onAuthUpdated: (next: AuthStatus) => void
   onRefreshAll: () => void
   notify: (msg: string, type?: 'success' | 'error') => void
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ username, onRefreshAll, notify }) => {
+const SMTP_PRESETS = [
+  { label: 'QQ 邮箱', host: 'smtp.qq.com', port: 465, ssl: true, tls: false },
+  { label: '163 邮箱', host: 'smtp.163.com', port: 465, ssl: true, tls: false },
+  { label: 'Gmail', host: 'smtp.gmail.com', port: 465, ssl: true, tls: false },
+  { label: 'Resend SMTP', host: 'smtp.resend.com', port: 465, ssl: true, tls: false },
+]
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  username,
+  auth,
+  onAuthUpdated,
+  onRefreshAll,
+  notify,
+}) => {
   const [siteTitle, setSiteTitle] = useState('Signal')
   const [siteSubtitle, setSiteSubtitle] = useState('')
   const [publicFeed, setPublicFeed] = useState(true)
   const [savingSite, setSavingSite] = useState(false)
 
+  // Email delivery settings (SMTP / Resend)
+  const [emailCfg, setEmailCfg] = useState<EmailSettingsData | null>(null)
+  const [mailEnabled, setMailEnabled] = useState(false)
+  const [mailProvider, setMailProvider] = useState<'smtp' | 'resend'>('smtp')
+  const [allowEmailReg, setAllowEmailReg] = useState(true)
+  const [smtpHost, setSmtpHost] = useState('')
+  const [smtpPort, setSmtpPort] = useState(465)
+  const [smtpUser, setSmtpUser] = useState('')
+  const [smtpPass, setSmtpPass] = useState('')
+  const [smtpUseSsl, setSmtpUseSsl] = useState(true)
+  const [smtpUseTls, setSmtpUseTls] = useState(false)
+  const [resendKey, setResendKey] = useState('')
+  const [fromEmail, setFromEmail] = useState('')
+  const [fromName, setFromName] = useState('Signal')
+  const [savingMail, setSavingMail] = useState(false)
+  const [testToEmail, setTestToEmail] = useState('')
+  const [testingMail, setTestingMail] = useState(false)
+
+  // Admin email verification binding
+  const [bindEmailAddr, setBindEmailAddr] = useState(auth.email || '')
+  const [bindCode, setBindCode] = useState('')
+  const [bindCooldown, setBindCooldown] = useState(0)
+  const [sendingBindCode, setSendingBindCode] = useState(false)
+  const [bindingEmail, setBindingEmail] = useState(false)
+
+  // Password
   const [currentPwd, setCurrentPwd] = useState('')
   const [newPwd, setNewPwd] = useState('')
   const [confirmPwd, setConfirmPwd] = useState('')
   const [savingPwd, setSavingPwd] = useState(false)
+
+  // Backup
   const [exporting, setExporting] = useState(false)
   const [importing, setImporting] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
@@ -31,7 +85,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ username, onRefreshA
         setPublicFeed(s.public_feed)
       })
       .catch(() => {})
+
+    api
+      .getEmailSettings()
+      .then((m) => {
+        setEmailCfg(m)
+        setMailEnabled(m.enabled)
+        setMailProvider(m.provider)
+        setAllowEmailReg(m.allow_email_registration)
+        setSmtpHost(m.smtp_host)
+        setSmtpPort(m.smtp_port)
+        setSmtpUser(m.smtp_user)
+        setSmtpUseSsl(m.smtp_use_ssl)
+        setSmtpUseTls(m.smtp_use_tls)
+        setFromEmail(m.from_email)
+        setFromName(m.from_name || 'Signal')
+      })
+      .catch(() => {})
   }, [])
+
+  useEffect(() => {
+    if (bindCooldown <= 0) return
+    const t = window.setTimeout(() => setBindCooldown((c) => Math.max(0, c - 1)), 1000)
+    return () => window.clearTimeout(t)
+  }, [bindCooldown])
 
   const handleSaveSite = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -47,6 +124,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ username, onRefreshA
       notify(err instanceof Error ? err.message : '保存站点设置失败', 'error')
     } finally {
       setSavingSite(false)
+    }
+  }
+
+  const handleSaveEmailSettings = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSavingMail(true)
+    try {
+      const updated = await api.updateEmailSettings({
+        enabled: mailEnabled,
+        provider: mailProvider,
+        allow_email_registration: allowEmailReg,
+        smtp_host: smtpHost.trim(),
+        smtp_port: Number(smtpPort) || 465,
+        smtp_user: smtpUser.trim(),
+        smtp_pass: smtpPass.trim() || undefined,
+        smtp_use_ssl: smtpUseSsl,
+        smtp_use_tls: smtpUseTls,
+        resend_api_key: resendKey.trim() || undefined,
+        from_email: fromEmail.trim(),
+        from_name: fromName.trim() || 'Signal',
+      })
+      setEmailCfg(updated)
+      setSmtpPass('')
+      setResendKey('')
+      onAuthUpdated({
+        ...auth,
+        email_enabled: updated.configured,
+        allow_email_registration: updated.allow_email_registration,
+      })
+      notify('邮件发信与验证设置已保存')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存邮件配置失败', 'error')
+    } finally {
+      setSavingMail(false)
+    }
+  }
+
+  const handleTestEmail = async () => {
+    const target = testToEmail.trim() || fromEmail.trim()
+    if (!target) {
+      notify('请先填写测试收件邮箱', 'error')
+      return
+    }
+    setTestingMail(true)
+    try {
+      const res = await api.testEmailSettings(target)
+      notify(res.message || `测试邮件已发送至 ${target}`)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '测试发信失败', 'error')
+    } finally {
+      setTestingMail(false)
+    }
+  }
+
+  const handleSendBindCode = async () => {
+    if (!bindEmailAddr.trim()) {
+      notify('请先输入需要绑定的邮箱地址', 'error')
+      return
+    }
+    setSendingBindCode(true)
+    try {
+      const res = await api.sendEmailCode(bindEmailAddr.trim(), 'bind')
+      setBindCooldown(res.cooldown || 60)
+      notify(res.message || '验证码已发送至邮箱')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '发送验证码失败', 'error')
+    } finally {
+      setSendingBindCode(false)
+    }
+  }
+
+  const handleBindAdminEmail = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setBindingEmail(true)
+    try {
+      const res = await api.bindEmail(bindEmailAddr.trim(), bindCode.trim())
+      onAuthUpdated(res)
+      setBindCode('')
+      notify('管理员邮箱验证并绑定成功，现在支持使用该邮箱直接登录与找回密码')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '绑定邮箱失败', 'error')
+    } finally {
+      setBindingEmail(false)
     }
   }
 
@@ -112,9 +272,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ username, onRefreshA
   return (
     <div className="space-y-6 max-w-3xl">
       <div>
-        <h2 className="text-xl font-bold tracking-tight text-slate-900">站点、备份与安全</h2>
+        <h2 className="text-xl font-bold tracking-tight text-slate-900">站点、邮件验证与安全</h2>
         <p className="text-sm text-slate-500 mt-0.5">
-          自定义前台信息流标题与访问权限，导出/导入规则快照，或修改当前管理员（{username}）密码
+          配置前台信息流、SMTP / Resend 邮箱验证与免密登录、管理员邮箱绑定以及配置备份（当前：{username}）
         </p>
       </div>
 
@@ -152,7 +312,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ username, onRefreshA
             <div>
               <div className="text-sm font-medium text-slate-800">公开只读前台</div>
               <div className="text-xs text-slate-500 mt-0.5">
-                开启后访问根路径 / 直接展示信息流与每日简报；关闭后仅管理员登录后可见
+                开启后访问根路径 / 直接展示信息流与每日简报；关闭后仅登录后可见
               </div>
             </div>
             <input
@@ -171,6 +331,307 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ username, onRefreshA
             <Save className="w-4 h-4" />
             {savingSite ? '保存中...' : '保存前台设置'}
           </button>
+        </form>
+      </div>
+
+      {/* Email Verification & Login (SMTP / Resend) */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Mail className="w-4 h-4 text-sky-600" />
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">邮箱验证与邮箱登录服务</h3>
+              <p className="text-xs text-slate-500">
+                支持 SMTP 或 Resend API 发送 6 位邮箱验证码，开启前台阅读账号注册、免密登录、云端收藏同步与密码找回
+              </p>
+            </div>
+          </div>
+          <span
+            className={`px-2.5 py-1 rounded-full text-xs font-medium ${
+              emailCfg?.configured
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                : 'bg-slate-100 text-slate-500'
+            }`}
+          >
+            {emailCfg?.configured ? '已启用并就绪' : '未配置 / 未启用'}
+          </span>
+        </div>
+
+        <form onSubmit={handleSaveEmailSettings} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex items-center justify-between gap-3 py-2.5 px-3.5 rounded-xl bg-slate-50 border border-slate-200/80 cursor-pointer">
+              <div>
+                <div className="text-sm font-medium text-slate-800">启用邮箱验证与登录</div>
+                <div className="text-xs text-slate-500">允许发送 6 位邮箱验证码</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={mailEnabled}
+                onChange={(e) => setMailEnabled(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-sky-600"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 py-2.5 px-3.5 rounded-xl bg-slate-50 border border-slate-200/80 cursor-pointer">
+              <div>
+                <div className="text-sm font-medium text-slate-800">开放前台邮箱注册</div>
+                <div className="text-xs text-slate-500">访客注册后自动获得云端收藏夹（无后台权限）</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={allowEmailReg}
+                onChange={(e) => setAllowEmailReg(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-sky-600"
+              />
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {(
+              [
+                ['smtp', 'SMTP 服务器（QQ / 163 / Gmail / 自建）'],
+                ['resend', 'Resend HTTP API（免 SMTP 端口）'],
+              ] as const
+            ).map(([p, label]) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setMailProvider(p)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-medium border transition ${
+                  mailProvider === p
+                    ? 'border-sky-500 bg-sky-50 text-sky-800'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {mailProvider === 'smtp' ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-slate-500">快速填充：</span>
+                {SMTP_PRESETS.map((pr) => (
+                  <button
+                    key={pr.label}
+                    type="button"
+                    onClick={() => {
+                      setSmtpHost(pr.host)
+                      setSmtpPort(pr.port)
+                      setSmtpUseSsl(pr.ssl)
+                      setSmtpUseTls(pr.tls)
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium transition"
+                  >
+                    {pr.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-600 mb-1">SMTP 主机地址</label>
+                  <input
+                    type="text"
+                    value={smtpHost}
+                    onChange={(e) => setSmtpHost(e.target.value)}
+                    placeholder="smtp.qq.com / smtp.gmail.com"
+                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">端口</label>
+                  <input
+                    type="number"
+                    value={smtpPort}
+                    onChange={(e) => setSmtpPort(Number(e.target.value) || 465)}
+                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">SMTP 账号</label>
+                  <input
+                    type="text"
+                    value={smtpUser}
+                    onChange={(e) => setSmtpUser(e.target.value)}
+                    placeholder="your@email.com"
+                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    SMTP 密码 / 授权码 {emailCfg?.has_smtp_pass && <span className="text-emerald-600">（已保存）</span>}
+                  </label>
+                  <input
+                    type="password"
+                    value={smtpPass}
+                    onChange={(e) => setSmtpPass(e.target.value)}
+                    placeholder={emailCfg?.has_smtp_pass ? '留空保持原密码不变' : '填写授权码或密码'}
+                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-5 text-xs text-slate-700">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={smtpUseSsl}
+                    onChange={(e) => {
+                      setSmtpUseSsl(e.target.checked)
+                      if (e.target.checked) setSmtpUseTls(false)
+                    }}
+                    className="w-4 h-4 rounded border-slate-300 text-sky-600"
+                  />
+                  <span>使用 SSL（常见 465 端口）</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={smtpUseTls}
+                    onChange={(e) => {
+                      setSmtpUseTls(e.target.checked)
+                      if (e.target.checked) setSmtpUseSsl(false)
+                    }}
+                    className="w-4 h-4 rounded border-slate-300 text-sky-600"
+                  />
+                  <span>使用 STARTTLS（常见 587 端口）</span>
+                </label>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Resend API Key {emailCfg?.has_resend_api_key && <span className="text-emerald-600">（已保存）</span>}
+              </label>
+              <input
+                type="password"
+                value={resendKey}
+                onChange={(e) => setResendKey(e.target.value)}
+                placeholder={emailCfg?.has_resend_api_key ? '留空保持原 Key 不变' : 're_xxxxxxxxxxxxxxxx'}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl font-mono"
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">发件人邮箱（From）</label>
+              <input
+                type="email"
+                value={fromEmail}
+                onChange={(e) => setFromEmail(e.target.value)}
+                placeholder="noreply@eggbest.net"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">发件人名称</label>
+              <input
+                type="text"
+                value={fromName}
+                onChange={(e) => setFromName(e.target.value)}
+                placeholder="Signal"
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <button
+              type="submit"
+              disabled={savingMail}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-sm font-medium"
+            >
+              <Save className="w-4 h-4" />
+              {savingMail ? '保存中...' : '保存邮件配置'}
+            </button>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="email"
+                value={testToEmail}
+                onChange={(e) => setTestToEmail(e.target.value)}
+                placeholder="输入测试收件邮箱"
+                className="w-48 px-3 py-1.5 text-xs border border-slate-300 rounded-xl"
+              />
+              <button
+                type="button"
+                disabled={testingMail}
+                onClick={handleTestEmail}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {testingMail ? '发送中...' : '发测试信'}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      {/* Admin Email Binding & Verification */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-sky-600" />
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">管理员邮箱验证与绑定</h3>
+              <p className="text-xs text-slate-500">
+                绑定并验证邮箱后，可直接使用邮箱 + 密码或 6 位邮箱验证码登录后台，并支持邮箱重置密码
+              </p>
+            </div>
+          </div>
+          {auth.email && auth.email_verified && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-medium">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              已验证：{auth.email}
+            </span>
+          )}
+        </div>
+
+        <form onSubmit={handleBindAdminEmail} className="space-y-3 max-w-md">
+          <div className="flex gap-2">
+            <input
+              type="email"
+              required
+              value={bindEmailAddr}
+              onChange={(e) => setBindEmailAddr(e.target.value)}
+              placeholder="输入管理员常用邮箱"
+              className="flex-1 min-w-0 px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
+            />
+            <button
+              type="button"
+              disabled={!emailCfg?.configured || sendingBindCode || bindCooldown > 0}
+              onClick={handleSendBindCode}
+              className="px-3.5 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 shrink-0 disabled:opacity-50"
+            >
+              {sendingBindCode ? '发送中…' : bindCooldown > 0 ? `${bindCooldown}s` : '获取验证码'}
+            </button>
+          </div>
+
+          <div className="flex gap-2">
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              required
+              value={bindCode}
+              onChange={(e) => setBindCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="输入 6 位邮箱验证码"
+              className="flex-1 min-w-0 px-3.5 py-2 text-sm tracking-[0.2em] tabular-nums border border-slate-300 rounded-xl"
+            />
+            <button
+              type="submit"
+              disabled={!emailCfg?.configured || bindingEmail || bindCode.length < 6}
+              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-medium shrink-0"
+            >
+              {bindingEmail ? '验证中…' : '验证并绑定'}
+            </button>
+          </div>
         </form>
       </div>
 

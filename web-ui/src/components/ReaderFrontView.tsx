@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  ExternalLink,
   FileText,
   Globe,
   Hash,
@@ -19,10 +20,12 @@ import {
   Settings,
   Share2,
   Sparkles,
+  User as UserIcon,
   X,
 } from 'lucide-react'
 import { api } from '../api'
 import type {
+  AuthStatus,
   DailyBriefingItem,
   PublicBriefingsResponse,
   PublicStreamResponse,
@@ -30,6 +33,7 @@ import type {
 } from '../types'
 import { ArticleReaderDrawer } from './ArticleReaderDrawer'
 import { BrandLogo } from './BrandLogo'
+import { EmailAuthModal } from './EmailAuthModal'
 import { ShareSheetModal, type GalleryTheme, type ShareTarget } from './ShareSheetModal'
 import {
   extractPrimaryCitation,
@@ -40,8 +44,11 @@ import {
 } from '../utils/telegramMarkdown'
 
 interface ReaderFrontViewProps {
+  auth: AuthStatus | null
   isAdmin: boolean
   initialTab?: ReaderTab
+  onAuthUpdated: (next: AuthStatus) => void
+  onLogout: () => Promise<void>
   onOpenAdmin: () => void
   notify: (msg: string, type?: 'success' | 'error') => void
 }
@@ -198,8 +205,11 @@ const BriefingMarkdown: React.FC<{ content: string; comfortable?: boolean }> = (
 }
 
 export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
+  auth,
   isAdmin,
   initialTab = 'stream',
+  onAuthUpdated,
+  onLogout,
   onOpenAdmin,
   notify,
 }) => {
@@ -263,6 +273,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [drawerItem, setDrawerItem] = useState<StreamItem | null>(null)
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null)
+  const [authModalOpen, setAuthModalOpen] = useState(false)
   const [bookmarks, setBookmarks] = useState<StreamItem[]>(() => {
     try {
       const raw = localStorage.getItem(BOOKMARKS_KEY)
@@ -474,18 +485,53 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     return groups
   }, [items, todayStr])
 
+  // Sync bookmarks with cloud when authenticated
+  useEffect(() => {
+    if (!auth?.authenticated) return
+    let active = true
+    api
+      .listBookmarks()
+      .then((res) => {
+        if (!active || !Array.isArray(res.items)) return
+        setBookmarks((prev) => {
+          const seen = new Set(res.items.map((b) => b.id))
+          const merged = [...res.items, ...prev.filter((b) => !seen.has(b.id))].slice(0, 200)
+          try {
+            localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(merged))
+          } catch {
+            // ignore
+          }
+          return merged
+        })
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [auth?.authenticated])
+
   const toggleBookmark = (item: StreamItem) => {
+    const exists = bookmarkSet.has(item.id)
     setBookmarks((prev) => {
-      const exists = prev.some((b) => b.id === item.id)
       const next = exists ? prev.filter((b) => b.id !== item.id) : [item, ...prev]
       try {
         localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(next.slice(0, 200)))
       } catch {
         // ignore
       }
-      notify(exists ? '已移出收藏夹' : '已加入收藏夹')
       return next
     })
+
+    if (auth?.authenticated) {
+      const op = exists ? api.deleteBookmark(item.id) : api.saveBookmark(item)
+      op.then(() => {
+        notify(exists ? '已移出云端收藏夹' : '已同步至云端收藏夹')
+      }).catch(() => {
+        notify(exists ? '已移出本地收藏夹' : '已加入本地收藏夹')
+      })
+    } else {
+      notify(exists ? '已移出收藏夹' : '已加入收藏夹')
+    }
   }
 
   const copyContent = (id: string, text: string, label = '已复制正文') => {
@@ -643,9 +689,9 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
           }}
         />
 
-        {/* Elevated Paper Card (Clean single surface, never nested!) */}
+        {/* Elevated Paper Card (Clean single surface, interactive tactile hover) */}
         <div
-          className="rounded-2xl px-5 sm:px-6 py-5 gallery-transition"
+          className="rounded-2xl px-5 sm:px-6 py-5 gallery-transition hover:-translate-y-[1px] group-hover:shadow-md"
           style={{
             backgroundColor: 'var(--g-paper)',
             border: '1px solid var(--g-rule)',
@@ -703,11 +749,28 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               </div>
             </div>
 
-            {item.is_media && (
-              <span className="text-[12px] shrink-0" style={{ color: 'var(--g-faint)' }}>
-                图文
-              </span>
-            )}
+            <div className="flex items-center gap-2 shrink-0">
+              {hasTelegraph && (
+                <button
+                  type="button"
+                  onClick={() => openDrawer(item)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11.5px] font-medium gallery-transition hover:opacity-85"
+                  style={{
+                    backgroundColor: 'var(--g-subtle)',
+                    color: 'var(--g-accent)',
+                  }}
+                  title="支持内置全文精排阅读"
+                >
+                  <BookOpen className="w-3 h-3" />
+                  <span>全文可读</span>
+                </button>
+              )}
+              {item.is_media && (
+                <span className="text-[12px]" style={{ color: 'var(--g-faint)' }}>
+                  图文
+                </span>
+              )}
+            </div>
           </div>
 
           {/* Inline Synced Revision Note */}
@@ -783,20 +846,32 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
             className="mt-4 pt-3 flex items-center justify-between gap-3 text-[13px]"
             style={{ borderTop: '1px solid var(--g-rule)' }}
           >
-            <div className="flex flex-wrap items-center gap-4 sm:gap-5" style={{ color: 'var(--g-muted)' }}>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:gap-5" style={{ color: 'var(--g-muted)' }}>
               <button
                 type="button"
                 onClick={() => openDrawer(item)}
                 className="inline-flex items-center gap-1.5 font-medium opacity-90 group-hover:opacity-100 hover:opacity-100 gallery-transition"
-                style={{ color: hasTelegraph ? 'var(--g-accent)' : 'var(--g-muted)' }}
+                style={{ color: hasTelegraph ? 'var(--g-accent)' : 'var(--g-ink)' }}
               >
                 {hasTelegraph ? (
                   <BookOpen className="w-3.5 h-3.5" />
                 ) : (
                   <FileText className="w-3.5 h-3.5" />
                 )}
-                <span>{hasTelegraph ? '阅读全文' : '沉浸阅读'}</span>
+                <span>{hasTelegraph ? '快速预览全文' : '快速预览'}</span>
               </button>
+              <a
+                href={`/article/${encodeURIComponent(item.id)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="inline-flex items-center gap-1 opacity-85 group-hover:opacity-100 hover:opacity-100 gallery-transition"
+                style={{ color: 'var(--g-ink)' }}
+                title="在新标签页中打开全屏沉浸阅读界面"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>新标签页沉浸读</span>
+              </a>
               <button
                 type="button"
                 onClick={() => toggleBookmark(item)}
@@ -979,6 +1054,36 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
 
             <button
               type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[13px] font-medium gallery-transition"
+              style={{
+                backgroundColor: auth?.authenticated ? 'var(--g-subtle)' : 'var(--g-ink)',
+                color: auth?.authenticated ? 'var(--g-ink)' : 'var(--g-paper)',
+              }}
+              title={auth?.authenticated ? '阅读账号与邮箱验证' : '邮箱登录 / 注册'}
+            >
+              {auth?.authenticated ? (
+                <>
+                  <span
+                    className="w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-semibold shrink-0"
+                    style={{ backgroundColor: 'var(--g-ink)', color: 'var(--g-paper)' }}
+                  >
+                    {getInitials(auth.display_name || auth.username || 'U')}
+                  </span>
+                  <span className="hidden sm:inline max-w-[84px] truncate">
+                    {auth.display_name || auth.username}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <UserIcon className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">登录</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={onOpenAdmin}
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[13px] font-medium gallery-transition"
               style={{
@@ -989,7 +1094,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               title="进入管理后台"
             >
               <Settings className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">后台</span>
+              <span className="hidden lg:inline">后台</span>
             </button>
           </div>
         </div>
@@ -1931,6 +2036,20 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
           siteTitle={siteTitle}
           initialTheme={theme}
           onClose={() => setShareTarget(null)}
+          notify={notify}
+        />
+      )}
+
+      {/* ==================== READER EMAIL LOGIN / VERIFICATION MODAL ==================== */}
+      {authModalOpen && (
+        <EmailAuthModal
+          auth={auth}
+          siteTitle={siteTitle}
+          theme={theme}
+          onAuthUpdated={onAuthUpdated}
+          onLogout={onLogout}
+          onOpenAdmin={onOpenAdmin}
+          onClose={() => setAuthModalOpen(false)}
           notify={notify}
         />
       )}

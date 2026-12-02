@@ -7,18 +7,24 @@ import {
   Check,
   Clock,
   Copy,
+  ExternalLink,
   FileText,
   RefreshCw,
   Share2,
   X,
 } from 'lucide-react'
 import { api } from '../api'
-import type { StreamItem, TelegraphArticle, TelegraphNode } from '../types'
+import type { StreamItem, TelegraphArticle } from '../types'
 import {
   extractPrimaryCitation,
   extractTelegraphUrl,
   renderTelegramMarkdown,
 } from '../utils/telegramMarkdown'
+import {
+  ARTICLE_MEM_CACHE,
+  ImageLightbox,
+  renderTelegraphNodeList,
+} from './TelegraphArticleRenderer'
 
 interface ArticleReaderDrawerProps {
   item: StreamItem
@@ -29,247 +35,6 @@ interface ArticleReaderDrawerProps {
   onShare: (item: StreamItem) => void
   onCopy: (id: string, text: string, label?: string) => void
   onClose: () => void
-}
-
-// Client-side session memory cache so revisiting articles is 0ms instant
-const ARTICLE_MEM_CACHE = new Map<string, TelegraphArticle>()
-
-const ArticleImage: React.FC<{ src: string; alt?: string }> = ({ src, alt }) => {
-  const [failed, setFailed] = useState(false)
-  const [loaded, setLoaded] = useState(false)
-
-  if (failed) return null
-
-  return (
-    <div
-      className="relative overflow-hidden rounded-2xl"
-      style={{
-        backgroundColor: 'var(--g-subtle)',
-        border: '1px solid var(--g-rule)',
-      }}
-    >
-      {!loaded && (
-        <div
-          className="w-full h-56 animate-pulse"
-          style={{ backgroundColor: 'var(--g-subtle)' }}
-        />
-      )}
-      <img
-        src={src}
-        alt={alt || ''}
-        loading="lazy"
-        onLoad={() => setLoaded(true)}
-        onError={() => setFailed(true)}
-        className={`w-full h-auto max-h-[540px] object-contain mx-auto transition-opacity duration-300 ${
-          loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
-        }`}
-      />
-    </div>
-  )
-}
-
-function renderNodeList(
-  nodes: TelegraphNode[] | undefined,
-  keyPrefix: string,
-  comfortable: boolean,
-  isTopLevel = false,
-): React.ReactNode[] {
-  if (!nodes || nodes.length === 0) return []
-
-  const bodyTextCls = comfortable
-    ? 'text-[17px] leading-[1.95]'
-    : 'text-[15.5px] leading-[1.86]'
-
-  return nodes.map((node, idx) => {
-    const key = `${keyPrefix}-${idx}`
-
-    if (typeof node === 'string') {
-      const trimmed = node.trim()
-      if (isTopLevel) {
-        if (!trimmed) return null
-        // Top-level bare string (often author/date credit on NYT Telegraph articles)
-        if (idx === 0 && trimmed.length < 140) {
-          return (
-            <p
-              key={key}
-              className="text-[13px] tracking-[0.01em] pb-1"
-              style={{ color: 'var(--g-muted)' }}
-            >
-              {trimmed}
-            </p>
-          )
-        }
-        return (
-          <p key={key} className={`${bodyTextCls} max-w-[66ch]`}>
-            {node}
-          </p>
-        )
-      }
-      return <React.Fragment key={key}>{node}</React.Fragment>
-    }
-
-    const tag = (node.tag || '').toLowerCase()
-    const attrs = node.attrs || {}
-    const children = renderNodeList(node.children, key, comfortable, false)
-
-    switch (tag) {
-      case 'p': {
-        if (children.length === 0) return null
-        return (
-          <p key={key} className={`${bodyTextCls} max-w-[66ch]`}>
-            {children}
-          </p>
-        )
-      }
-      case 'h3':
-        return (
-          <h3
-            key={key}
-            className="font-editorial text-[22px] sm:text-[24px] font-semibold tracking-[-0.02em] leading-[1.32] pt-4"
-            style={{ color: 'var(--g-ink)' }}
-          >
-            {children}
-          </h3>
-        )
-      case 'h4':
-        return (
-          <h4
-            key={key}
-            className="font-editorial text-[18px] sm:text-[19px] font-semibold tracking-[-0.015em] leading-[1.38] pt-3"
-            style={{ color: 'var(--g-ink)' }}
-          >
-            {children}
-          </h4>
-        )
-      case 'blockquote':
-      case 'aside':
-        return (
-          <blockquote
-            key={key}
-            className={`my-2 pl-4 sm:pl-5 py-1.5 space-y-2 ${bodyTextCls}`}
-            style={{
-              borderLeft: '2.5px solid var(--g-accent)',
-              color: 'var(--g-muted)',
-            }}
-          >
-            {children}
-          </blockquote>
-        )
-      case 'figure':
-        return (
-          <figure key={key} className="my-5 space-y-2.5">
-            {children}
-          </figure>
-        )
-      case 'figcaption':
-        return (
-          <figcaption
-            key={key}
-            className="text-[13px] leading-[1.65] text-center px-2 max-w-[60ch] mx-auto"
-            style={{ color: 'var(--g-muted)' }}
-          >
-            {children}
-          </figcaption>
-        )
-      case 'img':
-        if (!attrs.src) return null
-        return <ArticleImage key={key} src={attrs.src} alt={attrs.alt} />
-      case 'ul':
-        return (
-          <ul key={key} className={`list-disc pl-5 space-y-2.5 ${bodyTextCls} max-w-[66ch]`}>
-            {children}
-          </ul>
-        )
-      case 'ol':
-        return (
-          <ol key={key} className={`list-decimal pl-5 space-y-2.5 ${bodyTextCls} max-w-[66ch]`}>
-            {children}
-          </ol>
-        )
-      case 'li':
-        return (
-          <li key={key} className="pl-1">
-            {children}
-          </li>
-        )
-      case 'a':
-        if (!attrs.href) return <React.Fragment key={key}>{children}</React.Fragment>
-        return (
-          <a
-            key={key}
-            href={attrs.href}
-            target="_blank"
-            rel="noreferrer"
-            className="underline decoration-1 underline-offset-[3px] hover:opacity-75 gallery-transition"
-            style={{ color: 'var(--g-accent)' }}
-          >
-            {children}
-          </a>
-        )
-      case 'strong':
-      case 'b':
-        return (
-          <strong key={key} className="font-semibold" style={{ color: 'var(--g-ink)' }}>
-            {children}
-          </strong>
-        )
-      case 'em':
-      case 'i':
-        return (
-          <em key={key} className="italic">
-            {children}
-          </em>
-        )
-      case 'u':
-        return (
-          <span key={key} className="underline underline-offset-2">
-            {children}
-          </span>
-        )
-      case 's':
-        return (
-          <del key={key} className="line-through opacity-75">
-            {children}
-          </del>
-        )
-      case 'code':
-        return (
-          <code
-            key={key}
-            className="px-1.5 py-0.5 rounded-md text-[0.88em] font-mono"
-            style={{ backgroundColor: 'var(--g-subtle)', color: 'var(--g-ink)' }}
-          >
-            {children}
-          </code>
-        )
-      case 'pre':
-        return (
-          <pre
-            key={key}
-            className="my-3 p-4 rounded-xl overflow-x-auto text-[13px] leading-[1.6] font-mono"
-            style={{
-              backgroundColor: 'var(--g-subtle)',
-              border: '1px solid var(--g-rule)',
-              color: 'var(--g-ink)',
-            }}
-          >
-            {children}
-          </pre>
-        )
-      case 'hr':
-        return (
-          <hr
-            key={key}
-            className="my-6 border-0 h-px max-w-[160px] mx-auto"
-            style={{ backgroundColor: 'var(--g-rule)' }}
-          />
-        )
-      case 'br':
-        return <br key={key} />
-      default:
-        return <React.Fragment key={key}>{children}</React.Fragment>
-    }
-  })
 }
 
 export const ArticleReaderDrawer: React.FC<ArticleReaderDrawerProps> = ({
@@ -297,6 +62,7 @@ export const ArticleReaderDrawer: React.FC<ArticleReaderDrawerProps> = ({
   const [copiedFull, setCopiedFull] = useState(false)
   const [readProgress, setReadProgress] = useState(0)
   const [showCompactTitle, setShowCompactTitle] = useState(false)
+  const [lightbox, setLightbox] = useState<{ src: string; alt?: string } | null>(null)
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
 
@@ -481,6 +247,21 @@ export const ArticleReaderDrawer: React.FC<ArticleReaderDrawerProps> = ({
               </button>
             )}
 
+            <a
+              href={`/article/${encodeURIComponent(item.id)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[12px] font-medium gallery-transition hover:opacity-85 whitespace-nowrap"
+              style={{
+                backgroundColor: 'var(--g-subtle)',
+                color: 'var(--g-accent)',
+              }}
+              title="在新标签页中沉浸浏览全文"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">新标签页沉浸读</span>
+            </a>
+
             <button
               type="button"
               onClick={onClose}
@@ -622,7 +403,13 @@ export const ArticleReaderDrawer: React.FC<ArticleReaderDrawerProps> = ({
 
                   {/* Full Sanitized Telegraph Content Body */}
                   <div className="space-y-5">
-                    {renderNodeList(article.content, 'tg-body', comfortable, true)}
+                    {renderTelegraphNodeList(
+                      article.content,
+                      'tg-body',
+                      comfortable,
+                      true,
+                      (src, alt) => setLightbox({ src, alt }),
+                    )}
                   </div>
 
                   {/* Subtle Editorial End Mark */}
@@ -760,6 +547,10 @@ export const ArticleReaderDrawer: React.FC<ArticleReaderDrawerProps> = ({
           </div>
         </div>
       </div>
+
+      {lightbox && (
+        <ImageLightbox src={lightbox.src} alt={lightbox.alt} onClose={() => setLightbox(null)} />
+      )}
     </div>
   )
 }
