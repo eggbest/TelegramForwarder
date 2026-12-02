@@ -3,19 +3,20 @@ import {
   ArrowUpRight,
   Bookmark,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Copy,
   FileText,
+  Globe,
   Hash,
   Home,
   Lock,
-  Moon,
   RefreshCw,
   Search,
   Settings,
   Sparkles,
-  Sun,
   X,
 } from 'lucide-react'
 import { api } from '../api'
@@ -34,32 +35,33 @@ interface ReaderFrontViewProps {
 }
 
 export type ReaderTab = 'stream' | 'briefing' | 'bookmarks' | 'channels'
+type GalleryTheme = 'porcelain' | 'parchment' | 'obsidian'
 
 const BOOKMARKS_KEY = 'tf_reader_bookmarks_v1'
-const THEME_KEY = 'tf_reader_theme_v1'
+const THEME_KEY = 'tf_gallery_theme_v2'
+const COMFORT_KEY = 'tf_gallery_comfort_v1'
 
-const AVATAR_TONES = [
-  { bg: '#eef2f6', fg: '#334155', darkBg: '#1c2430', darkFg: '#cbd5e1' },
-  { bg: '#eef4ff', fg: '#1d4ed8', darkBg: '#17253d', darkFg: '#93c5fd' },
-  { bg: '#edf7f2', fg: '#047857', darkBg: '#132a22', darkFg: '#6ee7b7' },
-  { bg: '#f4f1fa', fg: '#6d28d9', darkBg: '#231b35', darkFg: '#c4b5fd' },
-  { bg: '#fdf2f4', fg: '#be123c', darkBg: '#2e1820', darkFg: '#fda4af' },
-  { bg: '#fef6ec', fg: '#b45309', darkBg: '#2c2115', darkFg: '#fcd34d' },
+const SEAL_TONES = [
+  { bg: '#ecebe6', fg: '#2b2a26', border: '#dedcd5', darkBg: '#202229', darkFg: '#d8d6cf', darkBorder: '#2e313b' },
+  { bg: '#e8eef8', fg: '#1e3a8a', border: '#d4e0f4', darkBg: '#192234', darkFg: '#93c5fd', darkBorder: '#263552' },
+  { bg: '#e7f2ec', fg: '#115e59', border: '#cfe4d9', darkBg: '#152722', darkFg: '#6ee7b7', darkBorder: '#213f36' },
+  { bg: '#f4ebe6', fg: '#9a3412', border: '#e7d5ca', darkBg: '#2b1e19', darkFg: '#fdba74', darkBorder: '#432d25' },
+  { bg: '#efeaf6', fg: '#5b21b6', border: '#ded4ee', darkBg: '#221c30', darkFg: '#c4b5fd', darkBorder: '#352b4a' },
+  { bg: '#f5eaee', fg: '#9f1239', border: '#e9d3dc', darkBg: '#2c1a22', darkFg: '#fda4af', darkBorder: '#452835' },
 ]
 
-function hashTone(name: string) {
+function hashSeal(name: string) {
   let h = 0
   for (let i = 0; i < name.length; i++) {
     h = (h * 31 + name.charCodeAt(i)) >>> 0
   }
-  return AVATAR_TONES[h % AVATAR_TONES.length]
+  return SEAL_TONES[h % SEAL_TONES.length]
 }
 
 function getInitials(name: string): string {
   const clean = (name || '?').trim()
   if (!clean) return '?'
-  const first = Array.from(clean)[0]
-  return first.toUpperCase()
+  return Array.from(clean)[0].toUpperCase()
 }
 
 function formatRelativeTime(isoStr: string, fallbackDisplay: string): string {
@@ -82,12 +84,62 @@ function formatEditorialDate(dateStr: string): string {
   return `${y} 年 ${m} 月 ${d} 日 · ${weekdays[dt.getDay()]}`
 }
 
+function formatChapterDate(dateStr: string, todayStr: string): string {
+  const parts = dateStr.split('-').map(Number)
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return dateStr
+  const [y, m, d] = parts
+  const dt = new Date(y, m - 1, d)
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+  if (dateStr === todayStr) return `今天 · ${m} 月 ${d} 日 ${weekdays[dt.getDay()]}`
+  // Check yesterday
+  const tParts = todayStr.split('-').map(Number)
+  if (tParts.length === 3) {
+    const tDate = new Date(tParts[0], tParts[1] - 1, tParts[2])
+    const diffDays = Math.round((tDate.getTime() - dt.getTime()) / 86400000)
+    if (diffDays === 1) return `昨天 · ${m} 月 ${d} 日 ${weekdays[dt.getDay()]}`
+  }
+  return `${m} 月 ${d} 日 · ${weekdays[dt.getDay()]}`
+}
+
+function formatTopImprint(): string {
+  const now = new Date()
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${m}月${d}日 · ${weekdays[now.getDay()]}`
+}
+
+function extractPrimaryUrl(text: string): { url: string; host: string; path: string } | null {
+  const match = (text || '').match(/https?:\/\/[^\s<>()[\]"']+/)
+  if (!match) return null
+  try {
+    const parsed = new URL(match[0])
+    const host = parsed.hostname.replace(/^www\./, '')
+    const path = `${parsed.pathname}${parsed.search}`.replace(/\/$/, '')
+    return {
+      url: match[0],
+      host,
+      path: path && path !== '/' ? (path.length > 42 ? `${path.slice(0, 40)}…` : path) : '',
+    }
+  } catch {
+    return null
+  }
+}
+
 function renderInlineLinks(text: string): React.ReactNode[] {
   const urlRe = /(https?:\/\/[^\s<>()[\]"']+)/g
   const segments = text.split(urlRe)
   return segments.map((seg, i) => {
     if (seg.startsWith('http://') || seg.startsWith('https://')) {
-      const display = seg.length > 52 ? `${seg.slice(0, 48)}…` : seg
+      let label = seg
+      try {
+        const u = new URL(seg)
+        const host = u.hostname.replace(/^www\./, '')
+        const p = u.pathname.replace(/\/$/, '')
+        label = p && p !== '/' ? `${host}${p.length > 26 ? `${p.slice(0, 24)}…` : p}` : host
+      } catch {
+        label = seg.length > 44 ? `${seg.slice(0, 40)}…` : seg
+      }
       return (
         <a
           key={i}
@@ -95,10 +147,10 @@ function renderInlineLinks(text: string): React.ReactNode[] {
           target="_blank"
           rel="noreferrer"
           onClick={(e) => e.stopPropagation()}
-          className="underline decoration-1 underline-offset-2 hover:opacity-80 break-all"
-          style={{ color: 'var(--r-accent)' }}
+          className="underline decoration-1 underline-offset-[3px] hover:opacity-75 break-all gallery-transition"
+          style={{ color: 'var(--g-accent)' }}
         >
-          {display}
+          {label}
         </a>
       )
     }
@@ -111,7 +163,7 @@ function renderBoldAndLinks(text: string): React.ReactNode[] {
   return parts.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
-        <strong key={idx} className="font-semibold" style={{ color: 'var(--r-ink)' }}>
+        <strong key={idx} className="font-semibold" style={{ color: 'var(--g-ink)' }}>
           {part.slice(2, -2)}
         </strong>
       )
@@ -120,7 +172,10 @@ function renderBoldAndLinks(text: string): React.ReactNode[] {
   })
 }
 
-const BriefingMarkdown: React.FC<{ content: string }> = ({ content }) => {
+const BriefingMarkdown: React.FC<{ content: string; comfortable?: boolean }> = ({
+  content,
+  comfortable = false,
+}) => {
   const blocks = useMemo(() => {
     const lines = (content || '').split(/\r?\n/)
     const out: Array<{ type: 'h2' | 'h3' | 'ul' | 'p'; text?: string; items?: string[] }> = []
@@ -157,14 +212,17 @@ const BriefingMarkdown: React.FC<{ content: string }> = ({ content }) => {
   }, [content])
 
   return (
-    <div className="space-y-5 text-[15px] leading-[1.78]" style={{ color: 'var(--r-ink)' }}>
+    <div
+      className={`space-y-5 ${comfortable ? 'text-[16px] leading-[1.88]' : 'text-[15px] leading-[1.8]'}`}
+      style={{ color: 'var(--g-ink)' }}
+    >
       {blocks.map((b, i) => {
         if (b.type === 'h2' || b.type === 'h3') {
           return (
             <h3
               key={i}
-              className="font-editorial text-[19px] font-semibold tracking-[-0.01em] pt-2"
-              style={{ color: 'var(--r-ink)' }}
+              className="font-editorial text-[20px] font-semibold tracking-[-0.015em] pt-3"
+              style={{ color: 'var(--g-ink)' }}
             >
               {b.text}
             </h3>
@@ -172,13 +230,9 @@ const BriefingMarkdown: React.FC<{ content: string }> = ({ content }) => {
         }
         if (b.type === 'ul' && b.items) {
           return (
-            <ul key={i} className="space-y-2.5 pl-4">
+            <ul key={i} className="space-y-3 pl-4">
               {b.items.map((item, j) => (
-                <li
-                  key={j}
-                  className="list-disc marker:text-slate-400 pl-1"
-                  style={{ color: 'var(--r-ink)' }}
-                >
+                <li key={j} className="list-disc pl-1.5" style={{ color: 'var(--g-ink)' }}>
                   {renderBoldAndLinks(item)}
                 </li>
               ))}
@@ -202,19 +256,39 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   notify,
 }) => {
   const [tab, setTab] = useState<ReaderTab>(initialTab)
-  const [dark, setDark] = useState<boolean>(() => {
+  const [theme, setTheme] = useState<GalleryTheme>(() => {
     try {
-      return localStorage.getItem(THEME_KEY) === 'dark'
+      const saved = localStorage.getItem(THEME_KEY)
+      if (saved === 'porcelain' || saved === 'parchment' || saved === 'obsidian') return saved
+    } catch {
+      // ignore
+    }
+    return 'porcelain'
+  })
+  const [comfortable, setComfortable] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(COMFORT_KEY) === '1'
     } catch {
       return false
     }
   })
 
+  // Scroll progress & sticky header elevation
+  const [scrollProgress, setScrollProgress] = useState(0)
+  const [scrolled, setScrolled] = useState(false)
+
+  // Edition masthead collapse state on stream view
+  const [editionCollapsed, setEditionCollapsed] = useState(false)
+
+  // Command search palette
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  const cmdInputRef = useRef<HTMLInputElement | null>(null)
+
   // Stream state
   const [scope, setScope] = useState<'all' | 'today' | 'edited' | 'media'>('all')
   const [selectedChannel, setSelectedChannel] = useState<string>('')
-  const [query, setQuery] = useState('')
-  const [debouncedQuery, setDebouncedQuery] = useState('')
   const [streamData, setStreamData] = useState<PublicStreamResponse | null>(null)
   const [items, setItems] = useState<StreamItem[]>([])
   const [page, setPage] = useState(1)
@@ -243,26 +317,57 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     }
   })
 
-  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const isDark = theme === 'obsidian'
 
   useEffect(() => {
     try {
-      localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light')
+      localStorage.setItem(THEME_KEY, theme)
     } catch {
-      // ignore storage errors
+      // ignore
     }
-  }, [dark])
+  }, [theme])
 
   useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedQuery(query.trim()), 260)
+    try {
+      localStorage.setItem(COMFORT_KEY, comfortable ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }, [comfortable])
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQuery(query.trim()), 220)
     return () => window.clearTimeout(t)
   }, [query])
 
-  // Keyboard shortcut `/` to focus search, `Escape` to close drawer
+  // Reading progress hairline
+  useEffect(() => {
+    const onScroll = () => {
+      const top = window.scrollY || 0
+      setScrolled(top > 8)
+      const docHeight = document.documentElement.scrollHeight - window.innerHeight
+      if (docHeight > 40) {
+        setScrollProgress(Math.min(100, Math.max(0, (top / docHeight) * 100)))
+      } else {
+        setScrollProgress(0)
+      }
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    onScroll()
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
+
+  // Keyboard shortcuts: Cmd/Ctrl+K or / opens Command Search, Escape closes overlays
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (drawerItem) setDrawerItem(null)
+        if (searchOpen) setSearchOpen(false)
+        else if (drawerItem) setDrawerItem(null)
+        return
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setSearchOpen(true)
         return
       }
       if (
@@ -271,12 +376,18 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
         document.activeElement?.tagName !== 'TEXTAREA'
       ) {
         e.preventDefault()
-        searchInputRef.current?.focus()
+        setSearchOpen(true)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [drawerItem])
+  }, [searchOpen, drawerItem])
+
+  useEffect(() => {
+    if (searchOpen) {
+      window.setTimeout(() => cmdInputRef.current?.focus(), 30)
+    }
+  }, [searchOpen])
 
   const loadStream = useCallback(
     async (targetPage = 1, append = false) => {
@@ -309,25 +420,22 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     [debouncedQuery, selectedChannel, scope, notify],
   )
 
-  const loadBriefings = useCallback(
-    async (date?: string) => {
-      setLoadingBriefing(true)
-      try {
-        const res = await api.getPublicBriefings(date)
-        setPrivateLocked(false)
-        setBriefingData(res)
-        setSelectedDate(res.selected_date)
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : ''
-        if (msg.includes('401') || msg.includes('仅管理员可见')) {
-          setPrivateLocked(true)
-        }
-      } finally {
-        setLoadingBriefing(false)
+  const loadBriefings = useCallback(async (date?: string) => {
+    setLoadingBriefing(true)
+    try {
+      const res = await api.getPublicBriefings(date)
+      setPrivateLocked(false)
+      setBriefingData(res)
+      setSelectedDate(res.selected_date)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : ''
+      if (msg.includes('401') || msg.includes('仅管理员可见')) {
+        setPrivateLocked(true)
       }
-    },
-    [],
-  )
+    } finally {
+      setLoadingBriefing(false)
+    }
+  }, [])
 
   useEffect(() => {
     loadStream(1, false)
@@ -340,8 +448,24 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   const siteTitle = streamData?.site?.title || briefingData?.site?.title || 'Signal'
   const siteSubtitle =
     streamData?.site?.subtitle || briefingData?.site?.subtitle || '克制、实时的频道信息流与每日情报简报'
+  const todayStr = briefingData?.today || new Date().toISOString().slice(0, 10)
 
   const bookmarkSet = useMemo(() => new Set(bookmarks.map((b) => b.id)), [bookmarks])
+
+  // Group chronological stream items by date for editorial chapter headers
+  const groupedItems = useMemo(() => {
+    const groups: Array<{ date: string; items: StreamItem[] }> = []
+    for (const item of items) {
+      const d = item.created_date || todayStr
+      const last = groups[groups.length - 1]
+      if (last && last.date === d) {
+        last.items.push(item)
+      } else {
+        groups.push({ date: d, items: [item] })
+      }
+    }
+    return groups
+  }, [items, todayStr])
 
   const toggleBookmark = (item: StreamItem) => {
     setBookmarks((prev) => {
@@ -350,7 +474,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
       try {
         localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(next.slice(0, 200)))
       } catch {
-        // ignore quota errors
+        // ignore
       }
       notify(exists ? '已移出收藏夹' : '已加入收藏夹')
       return next
@@ -395,8 +519,9 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     try {
       window.history.replaceState(null, '', pathMap[next])
     } catch {
-      // ignore history errors
+      // ignore
     }
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   const stepBriefingDate = (delta: number) => {
@@ -404,7 +529,6 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     if (!dates.length) return
     const idx = dates.indexOf(selectedDate)
     if (idx === -1) return
-    // dates is descending; delta -1 means older (idx + 1), delta +1 means newer (idx - 1)
     const nextIdx = idx - delta
     if (nextIdx >= 0 && nextIdx < dates.length) {
       setSelectedDate(dates[nextIdx])
@@ -416,192 +540,267 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   const canGoOlder = dateIdx >= 0 && dateIdx < (briefingData?.dates?.length || 0) - 1
   const canGoNewer = dateIdx > 0
 
+  const themeSwatches: Array<{ id: GalleryTheme; label: string; color: string; ring: string }> = [
+    { id: 'porcelain', label: '纸白', color: '#f8f8f6', ring: '#c8c6be' },
+    { id: 'parchment', label: '暖宣', color: '#eadfcd', ring: '#bfa98a' },
+    { id: 'obsidian', label: '墨黑', color: '#17191e', ring: '#5c606d' },
+  ]
+
+  // ==================== PRIVATE LOCKED SCREEN ====================
   if (privateLocked) {
     return (
-      <div className={`reader-surface ${dark ? 'reader-dark' : ''} min-h-screen flex items-center justify-center p-6`}>
-        <div className="max-w-sm w-full text-center space-y-5">
+      <div
+        className="gallery-surface min-h-screen flex items-center justify-center p-6"
+        data-theme={theme}
+      >
+        <div
+          className="max-w-sm w-full rounded-2xl p-8 text-center space-y-5"
+          style={{
+            backgroundColor: 'var(--g-paper)',
+            border: '1px solid var(--g-rule)',
+            boxShadow: 'var(--g-shadow)',
+          }}
+        >
           <div
-            className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center"
-            style={{ backgroundColor: 'var(--r-subtle)', border: '1px solid var(--r-border)' }}
+            className="w-11 h-11 rounded-xl mx-auto flex items-center justify-center"
+            style={{ backgroundColor: 'var(--g-subtle)' }}
           >
-            <Lock className="w-5 h-5" style={{ color: 'var(--r-ink)' }} />
+            <Lock className="w-5 h-5" style={{ color: 'var(--g-ink)' }} />
           </div>
           <div className="space-y-1.5">
             <h1 className="font-editorial text-2xl font-semibold tracking-[-0.02em]">{siteTitle}</h1>
-            <p className="text-[14px] leading-relaxed" style={{ color: 'var(--r-muted)' }}>
-              当前信息流已设为私密访问，仅管理员登录后可见。
+            <p className="text-[14px] leading-relaxed" style={{ color: 'var(--g-muted)' }}>
+              当前信息流已设为私密阅读，仅管理员登录后可见。
             </p>
           </div>
           <button
             onClick={onOpenAdmin}
-            className="px-5 py-2.5 rounded-full text-[14px] font-medium text-white reader-transition"
-            style={{ backgroundColor: 'var(--r-ink)', color: 'var(--r-bg)' }}
+            className="px-5 py-2.5 rounded-full text-[14px] font-medium gallery-transition"
+            style={{ backgroundColor: 'var(--g-ink)', color: 'var(--g-paper)' }}
           >
-            登录管理后台
+            前往管理后台登录
           </button>
         </div>
       </div>
     )
   }
 
-  const renderPostRow = (item: StreamItem) => {
-    const tone = hashTone(item.source_channel)
-    const isLong = item.content.length > 380
+  // ==================== SINGLE EDITORIAL TIMELINE ENTRY ====================
+  const renderTimelineEntry = (item: StreamItem, isLastInGroup: boolean) => {
+    const seal = hashSeal(item.source_channel)
+    const isLong = item.content.length > 360
     const expanded = Boolean(expandedIds[item.id])
-    const displayBody = isLong && !expanded ? `${item.content.slice(0, 360)}…` : item.content
+    const displayBody = isLong && !expanded ? `${item.content.slice(0, 340)}…` : item.content
     const saved = bookmarkSet.has(item.id)
     const revOpen = Boolean(revisionOpenIds[item.id])
+    const primaryUrl = extractPrimaryUrl(item.content)
 
     return (
       <article
         key={item.id}
-        className="px-5 sm:px-6 py-5 reader-transition"
-        style={{ borderBottom: '1px solid var(--r-border)' }}
+        className="group relative pl-6 sm:pl-8 pb-7"
       >
-        <div className="flex gap-3.5">
-          {/* Quiet Monogram Avatar */}
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedChannel(item.source_channel)
-              switchTab('stream')
-            }}
-            className="w-[38px] h-[38px] rounded-full shrink-0 flex items-center justify-center text-[14px] font-semibold select-none reader-transition hover:opacity-85 mt-0.5"
-            style={{
-              backgroundColor: dark ? tone.darkBg : tone.bg,
-              color: dark ? tone.darkFg : tone.fg,
-            }}
-            title={`仅看 ${item.source_channel}`}
-          >
-            {getInitials(item.source_channel)}
-          </button>
+        {/* Subtle Vertical Timeline Hairline */}
+        {!isLastInGroup && (
+          <span
+            aria-hidden="true"
+            className="absolute left-[7px] top-[24px] bottom-0 w-px"
+            style={{ backgroundColor: 'var(--g-rule)' }}
+          />
+        )}
+        {/* Tactile Node Dot */}
+        <span
+          aria-hidden="true"
+          className="absolute left-[3px] top-[18px] w-[9px] h-[9px] rounded-full gallery-transition"
+          style={{
+            backgroundColor: item.edited ? 'var(--g-accent)' : 'var(--g-paper)',
+            border: `1.5px solid ${item.edited ? 'var(--g-accent)' : 'var(--g-faint)'}`,
+          }}
+        />
 
-          {/* Content Column */}
-          <div className="min-w-0 flex-1 space-y-2">
-            {/* Typographic Metadata Line */}
-            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[14px]">
+        {/* Elevated Paper Card (Clean single surface, never nested!) */}
+        <div
+          className="rounded-2xl px-5 sm:px-6 py-5 gallery-transition"
+          style={{
+            backgroundColor: 'var(--g-paper)',
+            border: '1px solid var(--g-rule)',
+            boxShadow: 'var(--g-shadow)',
+          }}
+        >
+          {/* Publisher Colophon Header */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
                 onClick={() => {
                   setSelectedChannel(item.source_channel)
                   switchTab('stream')
                 }}
-                className="font-semibold hover:underline underline-offset-2 truncate max-w-[260px]"
-                style={{ color: 'var(--r-ink)' }}
+                className="w-8 h-8 rounded-lg shrink-0 flex items-center justify-center text-[13px] font-semibold select-none gallery-transition hover:opacity-80"
+                style={{
+                  backgroundColor: isDark ? seal.darkBg : seal.bg,
+                  color: isDark ? seal.darkFg : seal.fg,
+                  border: `1px solid ${isDark ? seal.darkBorder : seal.border}`,
+                }}
+                title={`只看 ${item.source_channel}`}
               >
-                {item.source_channel}
+                {getInitials(item.source_channel)}
               </button>
-              <span className="text-[13px] tabular-nums" style={{ color: 'var(--r-muted)' }}>
-                · {formatRelativeTime(item.created_at, item.created_display)}
-              </span>
-              {item.edited && (
+
+              <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <button
                   type="button"
-                  onClick={() =>
-                    setRevisionOpenIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
-                  }
-                  className="text-[13px] hover:underline underline-offset-2 reader-transition"
-                  style={{ color: 'var(--r-accent)' }}
-                  title="原消息 24h 内已编辑并同步更新"
+                  onClick={() => {
+                    setSelectedChannel(item.source_channel)
+                    switchTab('stream')
+                  }}
+                  className="text-[15px] font-semibold tracking-[-0.01em] hover:underline underline-offset-2 truncate max-w-[220px] sm:max-w-[300px]"
+                  style={{ color: 'var(--g-ink)' }}
                 >
-                  · 已同步修订{item.edit_count > 1 ? ` (${item.edit_count})` : ''}
+                  {item.source_channel}
                 </button>
-              )}
-              {item.is_media && (
-                <span className="text-[13px]" style={{ color: 'var(--r-faint)' }}>
-                  · 含媒体
+                <span className="text-[13px] tabular-nums" style={{ color: 'var(--g-faint)' }}>
+                  {item.created_time} · {formatRelativeTime(item.created_at, item.created_display)}
                 </span>
-              )}
-            </div>
-
-            {/* Inline Revision Detail (when clicked) */}
-            {revOpen && item.edited && (
-              <div
-                className="px-3.5 py-2.5 rounded-xl text-[13px] leading-relaxed space-y-1"
-                style={{ backgroundColor: 'var(--r-subtle)', color: 'var(--r-muted)' }}
-              >
-                <div>
-                  最近同步修订于 <span className="tabular-nums font-medium">{item.last_edited_at || '24h 内'}</span>
-                  （共同步 {item.edit_count} 次，目标频道已自动更新）
-                </div>
-              </div>
-            )}
-
-            {/* Prose Body */}
-            <div
-              onClick={() => setDrawerItem(item)}
-              className="text-[15px] leading-[1.72] whitespace-pre-wrap break-words max-w-[62ch] cursor-pointer"
-              style={{ color: 'var(--r-ink)' }}
-            >
-              {renderInlineLinks(displayBody)}
-            </div>
-
-            {isLong && (
-              <button
-                type="button"
-                onClick={() => setExpandedIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
-                className="text-[13px] font-medium hover:underline underline-offset-2"
-                style={{ color: 'var(--r-accent)' }}
-              >
-                {expanded ? '收起正文' : '展开全文'}
-              </button>
-            )}
-
-            {/* Quiet Action Bar */}
-            <div className="pt-1.5 flex items-center justify-between gap-4">
-              <div className="flex items-center gap-5 text-[13px]" style={{ color: 'var(--r-muted)' }}>
-                <button
-                  type="button"
-                  onClick={() => setDrawerItem(item)}
-                  className="inline-flex items-center gap-1.5 hover:opacity-100 opacity-80 reader-transition"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>阅读</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => toggleBookmark(item)}
-                  className="inline-flex items-center gap-1.5 reader-transition"
-                  style={{ color: saved ? 'var(--r-accent)' : 'var(--r-muted)' }}
-                >
-                  <Bookmark className={`w-3.5 h-3.5 ${saved ? 'fill-current' : ''}`} />
-                  <span>{saved ? '已收藏' : '收藏'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => copyContent(item.id, item.content)}
-                  className="inline-flex items-center gap-1.5 hover:opacity-100 opacity-80 reader-transition"
-                >
-                  {copiedId === item.id ? (
-                    <Check className="w-3.5 h-3.5" style={{ color: 'var(--r-accent)' }} />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  <span>{copiedId === item.id ? '已复制' : '复制'}</span>
-                </button>
-                {item.source_link && (
-                  <a
-                    href={item.source_link}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 hover:opacity-100 opacity-80 reader-transition"
+                {item.edited && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRevisionOpenIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                    }
+                    className="text-[13px] font-medium hover:underline underline-offset-2 gallery-transition"
+                    style={{ color: 'var(--g-accent)' }}
+                    title="源频道 24h 内已修改并自动同步"
                   >
-                    <span>原帖</span>
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                  </a>
+                    · 已同步修订{item.edit_count > 1 ? ` ×${item.edit_count}` : ''}
+                  </button>
                 )}
               </div>
+            </div>
 
-              {item.target_channel && (
-                <span
-                  className="hidden sm:inline text-[12px] truncate max-w-[140px]"
-                  style={{ color: 'var(--r-faint)' }}
-                  title={`同步至 ${item.target_channel}`}
-                >
-                  → {item.target_channel}
+            {item.is_media && (
+              <span className="text-[12px] shrink-0" style={{ color: 'var(--g-faint)' }}>
+                图文
+              </span>
+            )}
+          </div>
+
+          {/* Inline Synced Revision Note */}
+          {revOpen && item.edited && (
+            <div
+              className="mt-3 px-3.5 py-2.5 rounded-xl text-[13px] leading-relaxed"
+              style={{ backgroundColor: 'var(--g-subtle)', color: 'var(--g-muted)' }}
+            >
+              源消息已于{' '}
+              <span className="tabular-nums font-medium" style={{ color: 'var(--g-ink)' }}>
+                {item.last_edited_at || '24 小时内'}
+              </span>{' '}
+              自动同步修订（累计 {item.edit_count} 次，目标频道已实时更新）。
+            </div>
+          )}
+
+          {/* Editorial Body Prose */}
+          <div
+            onClick={() => setDrawerItem(item)}
+            className={`mt-3.5 whitespace-pre-wrap break-words max-w-[64ch] cursor-pointer ${
+              comfortable ? 'text-[16px] leading-[1.85]' : 'text-[15px] leading-[1.76]'
+            }`}
+            style={{ color: 'var(--g-ink)' }}
+          >
+            {renderInlineLinks(displayBody)}
+          </div>
+
+          {isLong && (
+            <button
+              type="button"
+              onClick={() => setExpandedIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
+              className="mt-2 text-[13px] font-medium hover:underline underline-offset-2"
+              style={{ color: 'var(--g-accent)' }}
+            >
+              {expanded ? '收起正文' : '展开全文'}
+            </button>
+          )}
+
+          {/* Extracted Editorial Link Citation */}
+          {primaryUrl && (
+            <a
+              href={primaryUrl.url}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-3.5 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl gallery-transition hover:opacity-90"
+              style={{ backgroundColor: 'var(--g-subtle)' }}
+            >
+              <span className="flex items-center gap-2.5 min-w-0 text-[13px]">
+                <Globe className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--g-faint)' }} />
+                <span className="font-medium truncate" style={{ color: 'var(--g-ink)' }}>
+                  {primaryUrl.host}
                 </span>
+                {primaryUrl.path && (
+                  <span className="truncate hidden sm:inline" style={{ color: 'var(--g-muted)' }}>
+                    {primaryUrl.path}
+                  </span>
+                )}
+              </span>
+              <ArrowUpRight className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--g-faint)' }} />
+            </a>
+          )}
+
+          {/* Quiet Editorial Footer Actions */}
+          <div
+            className="mt-4 pt-3 flex items-center justify-between gap-3 text-[13px]"
+            style={{ borderTop: '1px solid var(--g-rule)' }}
+          >
+            <div className="flex items-center gap-5" style={{ color: 'var(--g-muted)' }}>
+              <button
+                type="button"
+                onClick={() => setDrawerItem(item)}
+                className="inline-flex items-center gap-1.5 opacity-80 group-hover:opacity-100 hover:opacity-100 gallery-transition"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>沉浸阅读</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleBookmark(item)}
+                className="inline-flex items-center gap-1.5 gallery-transition"
+                style={{ color: saved ? 'var(--g-accent)' : 'var(--g-muted)' }}
+              >
+                <Bookmark className={`w-3.5 h-3.5 ${saved ? 'fill-current' : ''}`} />
+                <span>{saved ? '已收藏' : '收藏'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => copyContent(item.id, item.content)}
+                className="inline-flex items-center gap-1.5 opacity-80 group-hover:opacity-100 hover:opacity-100 gallery-transition"
+              >
+                {copiedId === item.id ? (
+                  <Check className="w-3.5 h-3.5" style={{ color: 'var(--g-accent)' }} />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedId === item.id ? '已复制' : '复制'}</span>
+              </button>
+              {item.source_link && (
+                <a
+                  href={item.source_link}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 opacity-80 group-hover:opacity-100 hover:opacity-100 gallery-transition"
+                >
+                  <span>原帖</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </a>
               )}
             </div>
+
+            {item.target_channel && (
+              <span
+                className="hidden sm:inline text-[12px] truncate max-w-[150px]"
+                style={{ color: 'var(--g-faint)' }}
+              >
+                → {item.target_channel}
+              </span>
+            )}
           </div>
         </div>
       </article>
@@ -609,647 +808,863 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   }
 
   return (
-    <div className={`reader-surface ${dark ? 'reader-dark' : ''} min-h-screen`}>
-      <div className="max-w-[1220px] mx-auto flex min-h-screen">
-        {/* ==================== LEFT RAIL (DESKTOP) ==================== */}
-        <aside className="hidden md:flex md:flex-col w-[224px] shrink-0 sticky top-0 h-screen px-4 py-6 justify-between">
-          <div className="space-y-8">
-            {/* Architectural Wordmark */}
+    <div className="gallery-surface min-h-screen pb-20 md:pb-16" data-theme={theme}>
+      {/* Top 2px Reading Progress Hairline */}
+      <div
+        aria-hidden="true"
+        className="fixed top-0 left-0 h-[2px] z-50 pointer-events-none"
+        style={{
+          width: `${scrollProgress}%`,
+          backgroundColor: 'var(--g-accent)',
+          opacity: scrollProgress > 1 ? 0.85 : 0,
+        }}
+      />
+
+      {/* ==================== ARCHITECTURAL SINGLE-LINE TOP BAR ==================== */}
+      <header
+        className="sticky top-0 z-30 backdrop-blur-md gallery-transition"
+        style={{
+          backgroundColor: 'var(--g-glass)',
+          borderBottom: `1px solid ${scrolled ? 'var(--g-rule)' : 'transparent'}`,
+        }}
+      >
+        <div className="max-w-[1080px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          {/* Left: Publisher Emblem & Wordmark */}
+          <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => {
                 setSelectedChannel('')
                 switchTab('stream')
               }}
-              className="flex items-center gap-2.5 px-2.5 text-left group"
+              className="flex items-center gap-2.5 text-left group shrink-0"
             >
-              <svg
-                width="26"
-                height="26"
-                viewBox="0 0 28 28"
-                fill="none"
-                aria-hidden="true"
-                className="shrink-0"
-              >
+              <svg width="26" height="26" viewBox="0 0 28 28" fill="none" aria-hidden="true">
                 <rect
-                  x="2"
-                  y="2"
-                  width="24"
-                  height="24"
+                  x="1.5"
+                  y="1.5"
+                  width="25"
+                  height="25"
                   rx="7"
-                  fill={dark ? '#f1f4f8' : '#0f1419'}
+                  fill="var(--g-ink)"
                 />
                 <path
-                  d="M7.5 15.5L11.2 15.5L13.3 9.5L15.8 18.5L17.9 13.5L20.5 13.5"
-                  stroke={dark ? '#0b0d10' : '#ffffff'}
-                  strokeWidth="2"
+                  d="M7.5 15.5H11L13.2 9.2L15.6 18.8L17.9 13.5H20.5"
+                  stroke="var(--g-paper)"
+                  strokeWidth="1.9"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
               </svg>
-              <span className="text-[19px] font-bold tracking-[-0.03em] truncate">{siteTitle}</span>
+              <span className="font-editorial text-[21px] font-semibold tracking-[-0.025em]">
+                {siteTitle}
+              </span>
             </button>
-
-            {/* Quiet Navigation */}
-            <nav className="space-y-1">
-              {(
-                [
-                  ['stream', '信息流', Home, null],
-                  ['briefing', '每日简报', FileText, null],
-                  ['bookmarks', '收藏夹', Bookmark, bookmarks.length || null],
-                  ['channels', '频道索引', Hash, streamData?.channels?.length || null],
-                ] as const
-              ).map(([key, label, Icon, count]) => {
-                const active = tab === key
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => switchTab(key)}
-                    className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-[15px] reader-transition"
-                    style={{
-                      backgroundColor: active ? 'var(--r-subtle)' : 'transparent',
-                      color: active ? 'var(--r-ink)' : 'var(--r-muted)',
-                      fontWeight: active ? 600 : 400,
-                    }}
-                  >
-                    <span className="flex items-center gap-3">
-                      <Icon className="w-[18px] h-[18px]" strokeWidth={active ? 2.2 : 1.75} />
-                      <span>{label}</span>
-                    </span>
-                    {count !== null && count > 0 && (
-                      <span className="text-[13px] tabular-nums" style={{ color: 'var(--r-faint)' }}>
-                        {count}
-                      </span>
-                    )}
-                  </button>
-                )
-              })}
-            </nav>
+            <span
+              className="hidden sm:inline text-[13px] tabular-nums pl-3"
+              style={{ color: 'var(--g-faint)', borderLeft: '1px solid var(--g-rule)' }}
+            >
+              {formatTopImprint()}
+            </span>
           </div>
 
-          {/* Bottom Controls */}
-          <div className="space-y-1 pt-4" style={{ borderTop: '1px solid var(--r-border)' }}>
+          {/* Center: Connected Minimal Navigation (Desktop) */}
+          <nav className="hidden md:flex items-center gap-1 p-1 rounded-full" style={{ backgroundColor: 'var(--g-subtle)' }}>
+            {(
+              [
+                ['stream', '信息流'],
+                ['briefing', '每日简报'],
+                ['bookmarks', bookmarks.length > 0 ? `收藏 ${bookmarks.length}` : '收藏夹'],
+                ['channels', '频道'],
+              ] as const
+            ).map(([key, label]) => {
+              const active = tab === key
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => switchTab(key)}
+                  className="px-4 py-1.5 rounded-full text-[13.5px] font-medium gallery-transition whitespace-nowrap"
+                  style={{
+                    backgroundColor: active ? 'var(--g-paper)' : 'transparent',
+                    color: active ? 'var(--g-ink)' : 'var(--g-muted)',
+                    boxShadow: active ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
+                  }}
+                >
+                  {label}
+                </button>
+              )
+            })}
+          </nav>
+
+          {/* Right: Command Search + 3-Theme Material Dots + Admin */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <button
               type="button"
-              onClick={() => setDark((d) => !d)}
-              className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[14px] reader-transition"
-              style={{ color: 'var(--r-muted)' }}
+              onClick={() => setSearchOpen(true)}
+              className="inline-flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-full text-[13px] gallery-transition"
+              style={{
+                backgroundColor: 'var(--g-subtle)',
+                color: 'var(--g-muted)',
+              }}
+              aria-label="打开搜索"
             >
-              {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              <span>{dark ? '浅色纸面' : '深色墨韵'}</span>
+              <Search className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">搜索</span>
+              <span
+                className="hidden lg:inline text-[11px] tabular-nums px-1.5 py-0.2 rounded"
+                style={{ backgroundColor: 'var(--g-paper)', color: 'var(--g-faint)' }}
+              >
+                ⌘K
+              </span>
             </button>
+
+            {/* 3 Curated Material Swatches: 纸白 / 暖宣 / 墨黑 */}
+            <div
+              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-full"
+              style={{ backgroundColor: 'var(--g-subtle)' }}
+              role="group"
+              aria-label="切换材质主题"
+            >
+              {themeSwatches.map((sw) => {
+                const active = theme === sw.id
+                return (
+                  <button
+                    key={sw.id}
+                    type="button"
+                    onClick={() => setTheme(sw.id)}
+                    title={`${sw.label}主题`}
+                    aria-label={`${sw.label}主题`}
+                    className="w-4 h-4 rounded-full gallery-transition"
+                    style={{
+                      backgroundColor: sw.color,
+                      boxShadow: active
+                        ? `0 0 0 1.5px var(--g-subtle), 0 0 0 3px var(--g-ink)`
+                        : `inset 0 0 0 1px ${sw.ring}`,
+                    }}
+                  />
+                )
+              })}
+            </div>
+
             <button
               type="button"
               onClick={onOpenAdmin}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-[14px] reader-transition"
-              style={{ color: 'var(--r-muted)' }}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[13px] font-medium gallery-transition"
+              style={{
+                color: 'var(--g-muted)',
+                border: '1px solid var(--g-rule)',
+                backgroundColor: 'var(--g-paper)',
+              }}
+              title="进入管理后台"
             >
-              <span className="flex items-center gap-3">
-                <Settings className="w-4 h-4" />
-                <span>管理后台</span>
-              </span>
-              <ArrowUpRight className="w-3.5 h-3.5" style={{ color: 'var(--r-faint)' }} />
+              <Settings className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">后台</span>
             </button>
           </div>
-        </aside>
+        </div>
+      </header>
 
-        {/* ==================== CENTER READING COLUMN ==================== */}
-        <main
-          className="flex-1 min-w-0 max-w-[660px] pb-20 md:pb-12"
-          style={{
-            borderLeft: '1px solid var(--r-border)',
-            borderRight: '1px solid var(--r-border)',
-          }}
-        >
-          {/* Sticky Frosted Header */}
-          <header
-            className="sticky top-0 z-20 backdrop-blur-md"
-            style={{
-              backgroundColor: 'var(--r-glass)',
-              borderBottom: '1px solid var(--r-border)',
-            }}
-          >
-            <div className="px-5 sm:px-6 h-14 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="md:hidden text-[17px] font-bold tracking-[-0.03em] truncate">
-                  {siteTitle}
-                </span>
-                <span className="md:hidden text-[13px]" style={{ color: 'var(--r-faint)' }}>
-                  /
-                </span>
-                <h1 className="text-[16px] sm:text-[17px] font-semibold tracking-[-0.015em] truncate">
-                  {tab === 'stream' && (selectedChannel || '信息流')}
-                  {tab === 'briefing' && '每日简报'}
-                  {tab === 'bookmarks' && '收藏夹'}
-                  {tab === 'channels' && '频道索引'}
-                </h1>
-                {tab === 'stream' && selectedChannel && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedChannel('')}
-                    className="inline-flex items-center gap-1 text-[13px] hover:underline"
-                    style={{ color: 'var(--r-accent)' }}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                    全部
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                {tab === 'stream' && (
-                  <button
-                    type="button"
-                    onClick={() => loadStream(1, false)}
-                    className="p-2 rounded-full reader-transition"
-                    style={{ color: 'var(--r-muted)' }}
-                    title="刷新信息流"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${loadingStream ? 'animate-spin' : ''}`} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setDark((d) => !d)}
-                  className="md:hidden p-2 rounded-full reader-transition"
-                  style={{ color: 'var(--r-muted)' }}
-                  aria-label="切换主题"
-                >
-                  {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenAdmin}
-                  className="md:hidden p-2 rounded-full reader-transition"
-                  style={{ color: 'var(--r-muted)' }}
-                  aria-label="进入管理后台"
-                  title="管理后台"
-                >
-                  <Settings className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {/* Stream Segmented Underline Tabs */}
-            {tab === 'stream' && (
-              <div className="px-5 sm:px-6 flex items-center gap-6 text-[14px]">
-                {(
-                  [
-                    ['all', '全部'],
-                    ['today', '今日'],
-                    ['edited', '已同步修订'],
-                    ['media', '媒体'],
-                  ] as const
-                ).map(([k, label]) => {
-                  const active = scope === k
-                  return (
-                    <button
-                      key={k}
-                      type="button"
-                      onClick={() => setScope(k)}
-                      className="relative py-2.5 font-medium reader-transition whitespace-nowrap"
-                      style={{ color: active ? 'var(--r-ink)' : 'var(--r-muted)' }}
+      {/* ==================== MAIN CONTENT STAGE ==================== */}
+      <div className="max-w-[1080px] mx-auto px-4 sm:px-6 pt-5 sm:pt-7">
+        {/* ==================== VIEW 1: STREAM (TOP EDITION MASTHEAD + TIMELINE) ==================== */}
+        {tab === 'stream' && (
+          <div className="space-y-8">
+            {/* Showstopping Featured Daily Briefing Edition Card */}
+            {currentBriefing && (
+              <section
+                className="rounded-[24px] overflow-hidden gallery-transition"
+                style={{
+                  backgroundColor: 'var(--g-edition-bg)',
+                  color: 'var(--g-edition-ink)',
+                  border: '1px solid var(--g-edition-rule)',
+                  boxShadow: 'var(--g-shadow)',
+                }}
+              >
+                {editionCollapsed ? (
+                  <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className="font-editorial text-[13px] tabular-nums shrink-0"
+                        style={{ color: 'var(--g-edition-accent)' }}
+                      >
+                        今日简报 · {currentBriefing.briefing_date}
+                      </span>
+                      <span className="font-editorial text-[16px] font-medium truncate">
+                        {currentBriefing.title}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0 text-[13px]">
+                      <button
+                        type="button"
+                        onClick={() => switchTab('briefing')}
+                        className="hover:underline"
+                        style={{ color: 'var(--g-edition-accent)' }}
+                      >
+                        阅读完整简报 →
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditionCollapsed(false)}
+                        className="inline-flex items-center gap-1 opacity-75 hover:opacity-100"
+                        style={{ color: 'var(--g-edition-muted)' }}
+                      >
+                        <ChevronDown className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="px-6 sm:px-9 py-7 sm:py-8 space-y-6">
+                    {/* Edition Top Bar */}
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-3 pb-4"
+                      style={{ borderBottom: '1px solid var(--g-edition-rule)' }}
                     >
-                      {label}
-                      {active && (
-                        <span
-                          className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full"
-                          style={{ backgroundColor: 'var(--r-ink)' }}
-                        />
+                      <div className="font-editorial text-[14px] tabular-nums" style={{ color: 'var(--g-edition-accent)' }}>
+                        每日简报 · {formatEditorialDate(currentBriefing.briefing_date)}
+                      </div>
+                      <div className="flex items-center gap-4 text-[13px]" style={{ color: 'var(--g-edition-muted)' }}>
+                        <span className="tabular-nums hidden sm:inline">
+                          {currentBriefing.source_count} 个频道 · {currentBriefing.message_count} 条动态
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditionCollapsed(true)}
+                          className="inline-flex items-center gap-1 hover:opacity-100 opacity-75 gallery-transition"
+                        >
+                          <span>收起</span>
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Headline + Lead + Primary Action */}
+                    <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+                      <div className="space-y-3 max-w-[680px]">
+                        <h1 className="font-editorial text-[26px] sm:text-[34px] leading-[1.22] tracking-[-0.025em] font-semibold">
+                          {currentBriefing.title}
+                        </h1>
+                        {currentBriefing.lead && (
+                          <p
+                            className="text-[15px] leading-[1.72] max-w-[60ch]"
+                            style={{ color: 'var(--g-edition-muted)' }}
+                          >
+                            {currentBriefing.lead}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => switchTab('briefing')}
+                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-[13.5px] font-medium gallery-transition hover:opacity-90 whitespace-nowrap"
+                          style={{
+                            backgroundColor: 'var(--g-edition-btn-bg)',
+                            color: 'var(--g-edition-btn-ink)',
+                          }}
+                        >
+                          <span>阅读完整简报</span>
+                          <ArrowUpRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 3-Column Scannable Key Takeaways Strip */}
+                    {currentBriefing.highlights && currentBriefing.highlights.length > 0 && (
+                      <div
+                        className="pt-5 grid grid-cols-1 md:grid-cols-3 gap-5 md:gap-0"
+                        style={{ borderTop: '1px solid var(--g-edition-rule)' }}
+                      >
+                        {currentBriefing.highlights.slice(0, 3).map((h, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => {
+                              if (h.channel) setSelectedChannel(h.channel)
+                              else switchTab('briefing')
+                            }}
+                            className={`text-left space-y-1.5 group gallery-transition ${
+                              idx > 0 ? 'md:pl-6' : ''
+                            } ${idx < 2 ? 'md:pr-6' : ''}`}
+                            style={{
+                              borderLeft: idx > 0 ? '1px solid var(--g-edition-rule)' : undefined,
+                            }}
+                          >
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="text-[14px] font-semibold group-hover:underline underline-offset-2">
+                                {h.topic}
+                              </span>
+                              {h.channel && (
+                                <span
+                                  className="text-[12px] shrink-0"
+                                  style={{ color: 'var(--g-edition-faint)' }}
+                                >
+                                  {h.channel}
+                                </span>
+                              )}
+                            </div>
+                            <p
+                              className="text-[13.5px] leading-[1.6] line-clamp-2"
+                              style={{ color: 'var(--g-edition-muted)' }}
+                            >
+                              {h.summary}
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Asymmetric 2-Column Reading Stage */}
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_272px] gap-10 items-start">
+              {/* Left/Main: Chronological Timeline Stream */}
+              <div className="min-w-0 space-y-6">
+                {/* Stream Filter Bar */}
+                <div
+                  className="flex flex-wrap items-center justify-between gap-3"
+                  style={{ borderBottom: '1px solid var(--g-rule)' }}
+                >
+                  <div className="flex flex-wrap items-center gap-5 text-[14px]">
+                    {(
+                      [
+                        ['all', '全部动态'],
+                        ['today', '今日'],
+                        ['edited', '已同步修订'],
+                        ['media', '图文'],
+                      ] as const
+                    ).map(([k, label]) => {
+                      const active = scope === k
+                      return (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setScope(k)}
+                          className="relative pb-3 font-medium gallery-transition whitespace-nowrap"
+                          style={{ color: active ? 'var(--g-ink)' : 'var(--g-muted)' }}
+                        >
+                          {label}
+                          {active && (
+                            <span
+                              className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full"
+                              style={{ backgroundColor: 'var(--g-ink)' }}
+                            />
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-3 pb-3 text-[13px]" style={{ color: 'var(--g-muted)' }}>
+                    <button
+                      type="button"
+                      onClick={() => setComfortable((c) => !c)}
+                      className="hover:opacity-100 opacity-80 gallery-transition whitespace-nowrap"
+                      title="切换正文阅读字号"
+                    >
+                      字号：{comfortable ? '舒展' : '标准'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => loadStream(1, false)}
+                      className="p-1 rounded-full hover:opacity-100 opacity-80 gallery-transition"
+                      title="刷新信息流"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingStream ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Active Channel / Query Filter Indicator */}
+                {(selectedChannel || debouncedQuery) && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl text-[13.5px]"
+                    style={{ backgroundColor: 'var(--g-subtle)', color: 'var(--g-muted)' }}
+                  >
+                    <span>
+                      当前筛选：
+                      {selectedChannel && (
+                        <strong className="font-semibold" style={{ color: 'var(--g-ink)' }}>
+                          {selectedChannel}
+                        </strong>
                       )}
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-
-            {/* Mobile inline search bar for Stream */}
-            {tab === 'stream' && (
-              <div className="xl:hidden px-5 sm:px-6 pb-3 pt-1">
-                <div className="relative">
-                  <Search
-                    className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
-                    style={{ color: 'var(--r-faint)' }}
-                  />
-                  <input
-                    type="text"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder="搜索信息流、频道或关键词..."
-                    className="w-full pl-9 pr-8 py-2 rounded-full text-[14px] focus:outline-none"
-                    style={{
-                      backgroundColor: 'var(--r-subtle)',
-                      color: 'var(--r-ink)',
-                    }}
-                  />
-                  {query && (
-                    <button
-                      type="button"
-                      onClick={() => setQuery('')}
-                      className="absolute right-3 top-1/2 -translate-y-1/2"
-                      style={{ color: 'var(--r-faint)' }}
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </header>
-
-          {/* ==================== VIEW: STREAM ==================== */}
-          {tab === 'stream' && (
-            <div>
-              {loadingStream && items.length === 0 ? (
-                <div className="py-20 text-center text-[14px]" style={{ color: 'var(--r-muted)' }}>
-                  正在载入最新信息流...
-                </div>
-              ) : items.length === 0 ? (
-                <div className="px-6 py-20 text-center space-y-3">
-                  <p className="font-editorial text-[20px] font-medium">暂时还没有符合条件的动态</p>
-                  <p className="text-[14px] max-w-sm mx-auto leading-relaxed" style={{ color: 'var(--r-muted)' }}>
-                    {selectedChannel || debouncedQuery || scope !== 'all'
-                      ? '可清除筛选条件查看全部信息流，或等待频道发布新消息。'
-                      : '当 Telegram 转发规则开始同步频道消息（或在后台沙盒测试写入日志）后，内容会实时呈现于此。'}
-                  </p>
-                  {(selectedChannel || debouncedQuery || scope !== 'all') && (
+                      {selectedChannel && debouncedQuery ? ' · ' : ''}
+                      {debouncedQuery && (
+                        <strong className="font-semibold" style={{ color: 'var(--g-ink)' }}>
+                          「{debouncedQuery}」
+                        </strong>
+                      )}
+                    </span>
                     <button
                       type="button"
                       onClick={() => {
                         setSelectedChannel('')
                         setQuery('')
-                        setScope('all')
                       }}
-                      className="text-[14px] font-medium hover:underline"
-                      style={{ color: 'var(--r-accent)' }}
+                      className="font-medium hover:underline"
+                      style={{ color: 'var(--g-accent)' }}
                     >
-                      重置筛选
+                      清除筛选
                     </button>
-                  )}
-                </div>
-              ) : (
-                <>
-                  {items.map(renderPostRow)}
-                  {streamData?.has_more && (
-                    <div className="py-6 text-center">
-                      <button
-                        type="button"
-                        disabled={loadingMore}
-                        onClick={() => loadStream(page + 1, true)}
-                        className="px-5 py-2 rounded-full text-[14px] font-medium reader-transition"
-                        style={{
-                          backgroundColor: 'var(--r-subtle)',
-                          color: 'var(--r-ink)',
-                        }}
-                      >
-                        {loadingMore ? '加载中...' : '加载更早动态'}
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          )}
+                  </div>
+                )}
 
-          {/* ==================== VIEW: EDITORIAL DAILY BRIEFING ==================== */}
-          {tab === 'briefing' && (
-            <div className="px-5 sm:px-9 py-7 space-y-7">
-              {/* Date Stepper + Single Primary Action */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={!canGoOlder}
-                    onClick={() => stepBriefingDate(-1)}
-                    className="p-1.5 rounded-lg disabled:opacity-30 reader-transition"
-                    style={{ color: 'var(--r-muted)' }}
-                    title="前一天"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <select
-                    value={selectedDate}
-                    onChange={(e) => setSelectedDate(e.target.value)}
-                    aria-label="选择简报日期"
-                    className="px-2.5 py-1.5 rounded-lg text-[14px] font-medium tabular-nums focus:outline-none"
+                {/* Timeline Stream Content */}
+                {loadingStream && items.length === 0 ? (
+                  <div className="py-20 text-center text-[14px]" style={{ color: 'var(--g-muted)' }}>
+                    正在排印最新信息流...
+                  </div>
+                ) : groupedItems.length === 0 ? (
+                  <div
+                    className="rounded-2xl px-6 py-16 text-center space-y-2.5"
                     style={{
-                      backgroundColor: 'var(--r-subtle)',
-                      color: 'var(--r-ink)',
+                      backgroundColor: 'var(--g-paper)',
+                      border: '1px solid var(--g-rule)',
                     }}
                   >
-                    {(briefingData?.dates || [selectedDate].filter(Boolean)).map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
+                    <p className="font-editorial text-[20px] font-medium">暂时没有符合条件的动态</p>
+                    <p className="text-[14px] max-w-sm mx-auto leading-relaxed" style={{ color: 'var(--g-muted)' }}>
+                      {selectedChannel || debouncedQuery || scope !== 'all'
+                        ? '尝试切换筛选维度，或清除关键词查看完整时间轴。'
+                        : '当转发引擎开始同步频道动态（或在后台沙盒写入日志）后，消息会按时间轴优雅呈现于此。'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    {groupedItems.map((group) => (
+                      <section key={group.date} className="space-y-4">
+                        {/* Editorial Date Chapter Divider */}
+                        <div className="flex items-center gap-4">
+                          <h2 className="font-editorial text-[16px] font-semibold tracking-[-0.01em] whitespace-nowrap">
+                            {formatChapterDate(group.date, todayStr)}
+                          </h2>
+                          <span
+                            aria-hidden="true"
+                            className="flex-1 h-px"
+                            style={{ backgroundColor: 'var(--g-rule)' }}
+                          />
+                          <span className="text-[12px] tabular-nums" style={{ color: 'var(--g-faint)' }}>
+                            {group.items.length} 条
+                          </span>
+                        </div>
+
+                        <div>
+                          {group.items.map((item, idx) =>
+                            renderTimelineEntry(item, idx === group.items.length - 1),
+                          )}
+                        </div>
+                      </section>
                     ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!canGoNewer}
-                    onClick={() => stepBriefingDate(1)}
-                    className="p-1.5 rounded-lg disabled:opacity-30 reader-transition"
-                    style={{ color: 'var(--r-muted)' }}
-                    title="后一天"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
+
+                    {streamData?.has_more && (
+                      <div className="pt-2 text-center">
+                        <button
+                          type="button"
+                          disabled={loadingMore}
+                          onClick={() => loadStream(page + 1, true)}
+                          className="px-6 py-2.5 rounded-full text-[14px] font-medium gallery-transition"
+                          style={{
+                            backgroundColor: 'var(--g-paper)',
+                            border: '1px solid var(--g-rule)',
+                            color: 'var(--g-ink)',
+                          }}
+                        >
+                          {loadingMore ? '加载中...' : '加载更早时间轴'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Right Editorial Margin (Sticky on lg+) */}
+              <aside className="hidden lg:block sticky top-24 space-y-8">
+                {/* Typographic Edition Pulse */}
+                {streamData && (
+                  <div className="space-y-3">
+                    <h2 className="text-[13px] font-semibold" style={{ color: 'var(--g-muted)' }}>
+                      今日脉搏
+                    </h2>
+                    <div
+                      className="grid grid-cols-3 gap-3 py-3.5"
+                      style={{
+                        borderTop: '1px solid var(--g-rule)',
+                        borderBottom: '1px solid var(--g-rule)',
+                      }}
+                    >
+                      <div>
+                        <div className="font-editorial text-[24px] font-semibold tabular-nums leading-none">
+                          {streamData.stats.today_count}
+                        </div>
+                        <div className="text-[12px] mt-1.5" style={{ color: 'var(--g-faint)' }}>
+                          今日动态
+                        </div>
+                      </div>
+                      <div>
+                        <div className="font-editorial text-[24px] font-semibold tabular-nums leading-none">
+                          {streamData.stats.channel_count}
+                        </div>
+                        <div className="text-[12px] mt-1.5" style={{ color: 'var(--g-faint)' }}>
+                          订阅频道
+                        </div>
+                      </div>
+                      <div>
+                        <div className="font-editorial text-[24px] font-semibold tabular-nums leading-none">
+                          {streamData.stats.edited_count}
+                        </div>
+                        <div className="text-[12px] mt-1.5" style={{ color: 'var(--g-faint)' }}>
+                          修订同步
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Curated Channel Index */}
+                <div className="space-y-3">
+                  <div className="flex items-baseline justify-between">
+                    <h2 className="text-[13px] font-semibold" style={{ color: 'var(--g-muted)' }}>
+                      频道来源
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => switchTab('channels')}
+                      className="text-[12px] hover:underline"
+                      style={{ color: 'var(--g-faint)' }}
+                    >
+                      全部 →
+                    </button>
+                  </div>
+
+                  {!streamData?.channels?.length ? (
+                    <p className="text-[13px]" style={{ color: 'var(--g-faint)' }}>
+                      暂无活跃频道
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {streamData.channels.slice(0, 10).map((ch) => {
+                        const active = selectedChannel === ch.name
+                        const seal = hashSeal(ch.name)
+                        return (
+                          <button
+                            key={ch.name}
+                            type="button"
+                            onClick={() => setSelectedChannel(active ? '' : ch.name)}
+                            className="w-full flex items-center justify-between gap-2.5 py-2 px-2.5 -mx-2.5 rounded-xl text-[14px] gallery-transition"
+                            style={{
+                              backgroundColor: active ? 'var(--g-accent-soft)' : 'transparent',
+                              color: active ? 'var(--g-accent)' : 'var(--g-ink)',
+                              fontWeight: active ? 600 : 400,
+                            }}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="w-5 h-5 rounded-md shrink-0 flex items-center justify-center text-[11px] font-semibold"
+                                style={{
+                                  backgroundColor: isDark ? seal.darkBg : seal.bg,
+                                  color: isDark ? seal.darkFg : seal.fg,
+                                }}
+                              >
+                                {getInitials(ch.name)}
+                              </span>
+                              <span className="truncate">{ch.name}</span>
+                            </span>
+                            <span
+                              className="text-[12.5px] tabular-nums shrink-0"
+                              style={{ color: active ? 'var(--g-accent)' : 'var(--g-faint)' }}
+                            >
+                              {ch.count}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
 
+                {/* Colophon Footnote */}
+                <div
+                  className="pt-4 text-[12.5px] leading-relaxed"
+                  style={{ borderTop: '1px solid var(--g-rule)', color: 'var(--g-faint)' }}
+                >
+                  <p>{siteSubtitle}</p>
+                  <p className="mt-1.5">按 `/` 或 `⌘K` 随时全局检索</p>
+                </div>
+              </aside>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== VIEW 2: MUSEUM-GRADE BROADSHEET DAILY BRIEFING ==================== */}
+        {tab === 'briefing' && (
+          <div className="max-w-[760px] mx-auto space-y-6">
+            {/* Archive Date Stepper + Single Primary Action */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={generatingBriefing}
-                  onClick={handleGenerateBriefing}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-medium reader-transition disabled:opacity-60"
-                  style={{ backgroundColor: 'var(--r-ink)', color: 'var(--r-bg)' }}
+                  disabled={!canGoOlder}
+                  onClick={() => stepBriefingDate(-1)}
+                  className="p-2 rounded-full disabled:opacity-30 gallery-transition"
+                  style={{ backgroundColor: 'var(--g-paper)', border: '1px solid var(--g-rule)', color: 'var(--g-ink)' }}
+                  title="前一期"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  {generatingBriefing ? '正在撰稿...' : '生成 AI 简报'}
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <select
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  aria-label="选择简报日期"
+                  className="px-3.5 py-2 rounded-full text-[13.5px] font-medium tabular-nums focus:outline-none"
+                  style={{
+                    backgroundColor: 'var(--g-paper)',
+                    border: '1px solid var(--g-rule)',
+                    color: 'var(--g-ink)',
+                  }}
+                >
+                  {(briefingData?.dates || [selectedDate].filter(Boolean)).map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!canGoNewer}
+                  onClick={() => stepBriefingDate(1)}
+                  className="p-2 rounded-full disabled:opacity-30 gallery-transition"
+                  style={{ backgroundColor: 'var(--g-paper)', border: '1px solid var(--g-rule)', color: 'var(--g-ink)' }}
+                  title="后一期"
+                >
+                  <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
 
-              {loadingBriefing && !currentBriefing ? (
-                <div className="py-16 text-center text-[14px]" style={{ color: 'var(--r-muted)' }}>
-                  正在排印每日简报...
-                </div>
-              ) : currentBriefing ? (
-                <article className="space-y-7">
-                  {/* Editorial Broadsheet Masthead */}
-                  <header className="space-y-3.5 pb-6" style={{ borderBottom: '1px solid var(--r-border)' }}>
-                    <div className="font-editorial text-[14px] tabular-nums" style={{ color: 'var(--r-muted)' }}>
-                      {formatEditorialDate(currentBriefing.briefing_date)}
-                    </div>
-                    <h2 className="font-editorial text-[28px] sm:text-[32px] leading-[1.24] tracking-[-0.02em] font-semibold">
-                      {currentBriefing.title}
-                    </h2>
-                    {currentBriefing.lead && (
-                      <p
-                        className="text-[15px] leading-[1.75] max-w-[62ch]"
-                        style={{ color: 'var(--r-muted)' }}
-                      >
-                        {currentBriefing.lead}
-                      </p>
-                    )}
-                    <div
-                      className="pt-1 flex flex-wrap items-center justify-between gap-3 text-[13px] tabular-nums"
-                      style={{ color: 'var(--r-faint)' }}
-                    >
-                      <span>
-                        涵盖 {currentBriefing.source_count} 个频道 · 收录 {currentBriefing.message_count} 条动态
-                        {currentBriefing.model_used ? ` · ${currentBriefing.model_used}` : ''}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          copyContent(
-                            `briefing-${currentBriefing.briefing_date}`,
-                            `# ${currentBriefing.title}\n\n${currentBriefing.lead}\n\n${currentBriefing.content}`,
-                            '已复制简报 Markdown',
-                          )
-                        }
-                        className="inline-flex items-center gap-1 hover:underline"
-                        style={{ color: 'var(--r-accent)' }}
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        复制 Markdown
-                      </button>
-                    </div>
-                  </header>
-
-                  {/* Key Takeaways */}
-                  {currentBriefing.highlights && currentBriefing.highlights.length > 0 && (
-                    <section className="space-y-4 pb-6" style={{ borderBottom: '1px solid var(--r-border)' }}>
-                      <h3 className="text-[14px] font-semibold tracking-[-0.01em]" style={{ color: 'var(--r-ink)' }}>
-                        核心要闻
-                      </h3>
-                      <ol className="space-y-4">
-                        {currentBriefing.highlights.map((h, i) => (
-                          <li key={i} className="flex gap-3.5 text-[15px] leading-[1.7]">
-                            <span
-                              className="font-editorial text-[16px] font-semibold tabular-nums shrink-0 w-5 pt-0.5"
-                              style={{ color: 'var(--r-faint)' }}
-                            >
-                              {i + 1}.
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <span className="font-semibold">{h.topic}</span>
-                              {h.topic && h.summary ? '：' : ''}
-                              <span>{h.summary}</span>
-                              {h.channel && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedChannel(h.channel)
-                                    switchTab('stream')
-                                  }}
-                                  className="ml-2 text-[13px] hover:underline"
-                                  style={{ color: 'var(--r-faint)' }}
-                                >
-                                  {h.channel}
-                                </button>
-                              )}
-                            </div>
-                          </li>
-                        ))}
-                      </ol>
-                    </section>
-                  )}
-
-                  {/* Full Structured Sections */}
-                  <section>
-                    <BriefingMarkdown content={currentBriefing.content} />
-                  </section>
-                </article>
-              ) : null}
-            </div>
-          )}
-
-          {/* ==================== VIEW: BOOKMARKS ==================== */}
-          {tab === 'bookmarks' && (
-            <div>
-              {bookmarks.length === 0 ? (
-                <div className="px-6 py-20 text-center space-y-2">
-                  <p className="font-editorial text-[20px] font-medium">收藏夹还是空的</p>
-                  <p className="text-[14px]" style={{ color: 'var(--r-muted)' }}>
-                    在信息流中点击「收藏」，值得反复回味的内容会保存在本机浏览器。
-                  </p>
-                </div>
-              ) : (
-                bookmarks.map(renderPostRow)
-              )}
-            </div>
-          )}
-
-          {/* ==================== VIEW: CHANNELS DIRECTORY ==================== */}
-          {tab === 'channels' && (
-            <div>
-              {!streamData?.channels?.length ? (
-                <div className="px-6 py-20 text-center space-y-2">
-                  <p className="font-editorial text-[20px] font-medium">暂无已接入频道</p>
-                  <p className="text-[14px]" style={{ color: 'var(--r-muted)' }}>
-                    前往管理后台添加转发规则后，源频道将自动汇集于此。
-                  </p>
-                </div>
-              ) : (
-                <div>
-                  {streamData.channels.map((ch) => {
-                    const tone = hashTone(ch.name)
-                    return (
-                      <button
-                        key={ch.name}
-                        type="button"
-                        onClick={() => {
-                          setSelectedChannel(ch.name)
-                          switchTab('stream')
-                        }}
-                        className="w-full px-6 py-4 flex items-center justify-between gap-4 text-left reader-transition hover:opacity-90"
-                        style={{ borderBottom: '1px solid var(--r-border)' }}
-                      >
-                        <div className="flex items-center gap-3.5 min-w-0">
-                          <span
-                            className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-[14px] font-semibold"
-                            style={{
-                              backgroundColor: dark ? tone.darkBg : tone.bg,
-                              color: dark ? tone.darkFg : tone.fg,
-                            }}
-                          >
-                            {getInitials(ch.name)}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="text-[15px] font-semibold truncate">{ch.name}</div>
-                            <div className="text-[13px] mt-0.5" style={{ color: 'var(--r-muted)' }}>
-                              {ch.sync_edit_enabled ? '已开启 24h 原消息编辑同步' : '实时转发频道'}
-                            </div>
-                          </div>
-                        </div>
-                        <span className="text-[14px] tabular-nums shrink-0" style={{ color: 'var(--r-muted)' }}>
-                          {ch.count} 条
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-        </main>
-
-        {/* ==================== RIGHT RAIL (DESKTOP XL+) ==================== */}
-        <aside className="hidden xl:block w-[320px] shrink-0 sticky top-0 h-screen overflow-y-auto px-6 py-5 space-y-6">
-          {/* Search Input */}
-          <div className="relative">
-            <Search
-              className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
-              style={{ color: 'var(--r-faint)' }}
-            />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value)
-                if (tab !== 'stream') switchTab('stream')
-              }}
-              placeholder="搜索信息流或频道  /"
-              className="w-full pl-9 pr-8 py-2.5 rounded-full text-[14px] focus:outline-none reader-transition"
-              style={{
-                backgroundColor: 'var(--r-subtle)',
-                color: 'var(--r-ink)',
-              }}
-            />
-            {query && (
               <button
                 type="button"
-                onClick={() => setQuery('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2"
-                style={{ color: 'var(--r-faint)' }}
+                disabled={generatingBriefing}
+                onClick={handleGenerateBriefing}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13.5px] font-medium gallery-transition disabled:opacity-60"
+                style={{ backgroundColor: 'var(--g-ink)', color: 'var(--g-paper)' }}
               >
-                <X className="w-3.5 h-3.5" />
+                <Sparkles className="w-3.5 h-3.5" />
+                {generatingBriefing ? '正在撰稿...' : '生成 AI 简报'}
               </button>
-            )}
-          </div>
+            </div>
 
-          {/* Today's Briefing Preview */}
-          <section
-            className="rounded-2xl p-5 space-y-3.5"
-            style={{ backgroundColor: 'var(--r-subtle)' }}
-          >
-            <div className="flex items-baseline justify-between gap-2">
-              <h2 className="font-editorial text-[17px] font-semibold">每日简报</h2>
-              <span className="text-[12px] tabular-nums" style={{ color: 'var(--r-faint)' }}>
-                {briefingData?.today || selectedDate}
+            {/* Archival Paper Broadsheet Sheet */}
+            {loadingBriefing && !currentBriefing ? (
+              <div className="py-20 text-center text-[14px]" style={{ color: 'var(--g-muted)' }}>
+                正在排印每日简报...
+              </div>
+            ) : currentBriefing ? (
+              <article
+                className="rounded-[24px] px-6 sm:px-12 py-9 sm:py-12 space-y-9"
+                style={{
+                  backgroundColor: 'var(--g-paper)',
+                  border: '1px solid var(--g-rule)',
+                  boxShadow: 'var(--g-shadow)',
+                }}
+              >
+                {/* Classic Double-Rule Newspaper Masthead */}
+                <header className="space-y-4">
+                  <div
+                    className="pb-3 flex flex-wrap items-center justify-between gap-2 text-[13px] tabular-nums"
+                    style={{
+                      borderTop: '2px solid var(--g-rule-strong)',
+                      borderBottom: '1px solid var(--g-rule)',
+                      paddingTop: '12px',
+                      color: 'var(--g-muted)',
+                    }}
+                  >
+                    <span className="font-editorial font-medium" style={{ color: 'var(--g-ink)' }}>
+                      {siteTitle} · 每日情报简报
+                    </span>
+                    <span>{formatEditorialDate(currentBriefing.briefing_date)}</span>
+                  </div>
+
+                  <h1 className="font-editorial text-[30px] sm:text-[38px] leading-[1.2] tracking-[-0.025em] font-semibold pt-2">
+                    {currentBriefing.title}
+                  </h1>
+
+                  {currentBriefing.lead && (
+                    <p
+                      className="text-[16px] leading-[1.78] max-w-[60ch]"
+                      style={{ color: 'var(--g-muted)' }}
+                    >
+                      {currentBriefing.lead}
+                    </p>
+                  )}
+
+                  <div
+                    className="pt-2 flex flex-wrap items-center justify-between gap-3 text-[13px] tabular-nums"
+                    style={{ color: 'var(--g-faint)' }}
+                  >
+                    <span>
+                      涵盖 {currentBriefing.source_count} 个频道 · 收录 {currentBriefing.message_count} 条动态
+                      {currentBriefing.model_used ? ` · ${currentBriefing.model_used}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyContent(
+                          `briefing-${currentBriefing.briefing_date}`,
+                          `# ${currentBriefing.title}\n\n${currentBriefing.lead}\n\n${currentBriefing.content}`,
+                          '已复制简报 Markdown',
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 font-medium hover:underline"
+                      style={{ color: 'var(--g-accent)' }}
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      复制 Markdown
+                    </button>
+                  </div>
+                </header>
+
+                {/* Numbered Core Takeaways */}
+                {currentBriefing.highlights && currentBriefing.highlights.length > 0 && (
+                  <section
+                    className="py-7 space-y-5"
+                    style={{
+                      borderTop: '1px solid var(--g-rule)',
+                      borderBottom: '1px solid var(--g-rule)',
+                    }}
+                  >
+                    <h2 className="font-editorial text-[18px] font-semibold tracking-[-0.01em]">
+                      核心要闻
+                    </h2>
+                    <ol className="space-y-4">
+                      {currentBriefing.highlights.map((h, i) => (
+                        <li key={i} className="flex gap-4 text-[15.5px] leading-[1.74]">
+                          <span
+                            className="font-editorial text-[19px] font-semibold tabular-nums shrink-0 w-6 leading-snug"
+                            style={{ color: 'var(--g-accent)' }}
+                          >
+                            {i + 1}.
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <span className="font-semibold">{h.topic}</span>
+                            {h.topic && h.summary ? '：' : ''}
+                            <span>{h.summary}</span>
+                            {h.channel && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedChannel(h.channel)
+                                  switchTab('stream')
+                                }}
+                                className="ml-2 text-[13px] hover:underline"
+                                style={{ color: 'var(--g-faint)' }}
+                              >
+                                {h.channel} →
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  </section>
+                )}
+
+                {/* Full Structured Editorial Sections */}
+                <section>
+                  <BriefingMarkdown content={currentBriefing.content} comfortable={comfortable} />
+                </section>
+              </article>
+            ) : null}
+          </div>
+        )}
+
+        {/* ==================== VIEW 3: BOOKMARKS ==================== */}
+        {tab === 'bookmarks' && (
+          <div className="max-w-[740px] mx-auto space-y-6">
+            <div className="flex items-baseline justify-between pb-3" style={{ borderBottom: '1px solid var(--g-rule)' }}>
+              <h1 className="font-editorial text-[26px] font-semibold tracking-[-0.02em]">收藏夹</h1>
+              <span className="text-[13px] tabular-nums" style={{ color: 'var(--g-faint)' }}>
+                共 {bookmarks.length} 条本地收藏
               </span>
             </div>
 
-            {currentBriefing && currentBriefing.highlights.length > 0 ? (
-              <ul className="space-y-2.5 text-[13.5px] leading-[1.6]">
-                {currentBriefing.highlights.slice(0, 3).map((h, i) => (
-                  <li key={i} style={{ color: 'var(--r-ink)' }}>
-                    <span className="font-medium">{h.topic}</span>
-                    {h.summary && (
-                      <span style={{ color: 'var(--r-muted)' }}>：{h.summary.slice(0, 48)}</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
+            {bookmarks.length === 0 ? (
+              <div
+                className="rounded-2xl px-6 py-16 text-center space-y-2"
+                style={{ backgroundColor: 'var(--g-paper)', border: '1px solid var(--g-rule)' }}
+              >
+                <p className="font-editorial text-[20px] font-medium">收藏夹还是空的</p>
+                <p className="text-[14px]" style={{ color: 'var(--g-muted)' }}>
+                  在信息流中点击「收藏」，值得反复回味的动态将保存在本机浏览器。
+                </p>
+              </div>
             ) : (
-              <p className="text-[13.5px] leading-relaxed" style={{ color: 'var(--r-muted)' }}>
-                {currentBriefing?.lead || siteSubtitle}
-              </p>
+              <div>
+                {bookmarks.map((item, idx) => renderTimelineEntry(item, idx === bookmarks.length - 1))}
+              </div>
             )}
+          </div>
+        )}
 
-            <button
-              type="button"
-              onClick={() => switchTab('briefing')}
-              className="text-[13px] font-medium hover:underline underline-offset-2"
-              style={{ color: 'var(--r-accent)' }}
-            >
-              阅读完整简报 →
-            </button>
-          </section>
-
-          {/* Active Channels */}
-          <section
-            className="rounded-2xl p-5 space-y-3"
-            style={{ backgroundColor: 'var(--r-subtle)' }}
-          >
-            <div className="flex items-baseline justify-between">
-              <h2 className="text-[14px] font-semibold">频道来源</h2>
-              {streamData && (
-                <span className="text-[12px] tabular-nums" style={{ color: 'var(--r-faint)' }}>
-                  今日 {streamData.stats.today_count} 条
-                </span>
-              )}
+        {/* ==================== VIEW 4: CHANNELS DIRECTORY ==================== */}
+        {tab === 'channels' && (
+          <div className="max-w-[780px] mx-auto space-y-6">
+            <div className="flex items-baseline justify-between pb-3" style={{ borderBottom: '1px solid var(--g-rule)' }}>
+              <h1 className="font-editorial text-[26px] font-semibold tracking-[-0.02em]">频道索引</h1>
+              <span className="text-[13px] tabular-nums" style={{ color: 'var(--g-faint)' }}>
+                {streamData?.channels?.length || 0} 个监听来源
+              </span>
             </div>
 
             {!streamData?.channels?.length ? (
-              <p className="text-[13px]" style={{ color: 'var(--r-muted)' }}>
-                暂无活跃频道
-              </p>
+              <div
+                className="rounded-2xl px-6 py-16 text-center space-y-2"
+                style={{ backgroundColor: 'var(--g-paper)', border: '1px solid var(--g-rule)' }}
+              >
+                <p className="font-editorial text-[20px] font-medium">暂无已接入频道</p>
+                <p className="text-[14px]" style={{ color: 'var(--g-muted)' }}>
+                  前往管理后台创建转发规则后，源频道将自动汇集于此。
+                </p>
+              </div>
             ) : (
-              <div className="space-y-1">
-                {streamData.channels.slice(0, 8).map((ch) => {
-                  const active = selectedChannel === ch.name && tab === 'stream'
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {streamData.channels.map((ch) => {
+                  const seal = hashSeal(ch.name)
                   return (
                     <button
                       key={ch.name}
                       type="button"
                       onClick={() => {
-                        setSelectedChannel(active ? '' : ch.name)
+                        setSelectedChannel(ch.name)
                         switchTab('stream')
                       }}
-                      className="w-full flex items-center justify-between py-1.5 px-2 -mx-2 rounded-lg text-[14px] reader-transition"
+                      className="rounded-2xl p-5 flex items-center justify-between gap-4 text-left gallery-transition hover:translate-y-[-1px]"
                       style={{
-                        backgroundColor: active ? 'var(--r-accent-soft)' : 'transparent',
-                        color: active ? 'var(--r-accent)' : 'var(--r-ink)',
-                        fontWeight: active ? 600 : 400,
+                        backgroundColor: 'var(--g-paper)',
+                        border: '1px solid var(--g-rule)',
+                        boxShadow: 'var(--g-shadow)',
                       }}
                     >
-                      <span className="truncate">{ch.name}</span>
-                      <span
-                        className="text-[13px] tabular-nums shrink-0 ml-2"
-                        style={{ color: active ? 'var(--r-accent)' : 'var(--r-faint)' }}
-                      >
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <span
+                          className="w-10 h-10 rounded-xl shrink-0 flex items-center justify-center text-[15px] font-semibold"
+                          style={{
+                            backgroundColor: isDark ? seal.darkBg : seal.bg,
+                            color: isDark ? seal.darkFg : seal.fg,
+                            border: `1px solid ${isDark ? seal.darkBorder : seal.border}`,
+                          }}
+                        >
+                          {getInitials(ch.name)}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[15px] font-semibold truncate">{ch.name}</div>
+                          <div className="text-[13px] mt-0.5" style={{ color: 'var(--g-muted)' }}>
+                            {ch.sync_edit_enabled ? '已开启 24h 原消息编辑同步' : '实时转发频道'}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="font-editorial text-[18px] font-semibold tabular-nums shrink-0" style={{ color: 'var(--g-muted)' }}>
                         {ch.count}
                       </span>
                     </button>
@@ -1257,16 +1672,16 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                 })}
               </div>
             )}
-          </section>
-        </aside>
+          </div>
+        )}
       </div>
 
-      {/* ==================== MOBILE BOTTOM BAR ==================== */}
+      {/* ==================== MOBILE BOTTOM DOCK ==================== */}
       <nav
         className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 backdrop-blur-md grid grid-cols-4"
         style={{
-          backgroundColor: 'var(--r-glass)',
-          borderTop: '1px solid var(--r-border)',
+          backgroundColor: 'var(--g-glass)',
+          borderTop: '1px solid var(--g-rule)',
         }}
       >
         {(
@@ -1284,7 +1699,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               type="button"
               onClick={() => switchTab(key)}
               className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium"
-              style={{ color: active ? 'var(--r-ink)' : 'var(--r-muted)' }}
+              style={{ color: active ? 'var(--g-ink)' : 'var(--g-faint)' }}
             >
               <Icon className="w-[18px] h-[18px]" strokeWidth={active ? 2.2 : 1.75} />
               <span>{label}</span>
@@ -1293,24 +1708,158 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
         })}
       </nav>
 
-      {/* ==================== READING DETAIL DRAWER ==================== */}
+      {/* ==================== COMMAND PALETTE SEARCH MODAL (⌘K / /) ==================== */}
+      {searchOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center pt-20 sm:pt-28 px-4 bg-black/35 backdrop-blur-[2px]"
+          onClick={() => setSearchOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="全局快速检索"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[560px] rounded-2xl overflow-hidden shadow-2xl"
+            style={{
+              backgroundColor: 'var(--g-paper)',
+              border: '1px solid var(--g-rule)',
+              color: 'var(--g-ink)',
+            }}
+          >
+            <div
+              className="px-4 h-14 flex items-center gap-3"
+              style={{ borderBottom: '1px solid var(--g-rule)' }}
+            >
+              <Search className="w-4 h-4 shrink-0" style={{ color: 'var(--g-faint)' }} />
+              <input
+                ref={cmdInputRef}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    setSearchOpen(false)
+                    switchTab('stream')
+                  }
+                }}
+                placeholder="搜索信息流正文、频道名称或关键词..."
+                className="flex-1 bg-transparent text-[15px] focus:outline-none"
+                style={{ color: 'var(--g-ink)' }}
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  className="text-[12px]"
+                  style={{ color: 'var(--g-faint)' }}
+                >
+                  清空
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSearchOpen(false)}
+                className="p-1 rounded-lg"
+                style={{ color: 'var(--g-faint)' }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="max-h-[380px] overflow-y-auto p-3 space-y-4">
+              {/* Quick channel jump */}
+              {streamData && streamData.channels.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="px-2 text-[12px] font-medium" style={{ color: 'var(--g-faint)' }}>
+                    快速切换频道
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 px-1">
+                    {streamData.channels
+                      .filter(
+                        (ch) => !query.trim() || ch.name.toLowerCase().includes(query.trim().toLowerCase()),
+                      )
+                      .slice(0, 8)
+                      .map((ch) => (
+                        <button
+                          key={ch.name}
+                          type="button"
+                          onClick={() => {
+                            setSelectedChannel(ch.name)
+                            setSearchOpen(false)
+                            switchTab('stream')
+                          }}
+                          className="px-3 py-1.5 rounded-full text-[13px] gallery-transition"
+                          style={{
+                            backgroundColor: 'var(--g-subtle)',
+                            color: 'var(--g-ink)',
+                          }}
+                        >
+                          {ch.name} · {ch.count}
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Matching posts */}
+              <div className="space-y-1">
+                <div className="px-2 text-[12px] font-medium" style={{ color: 'var(--g-faint)' }}>
+                  {query.trim() ? `匹配动态 (${items.length})` : '最近动态'}
+                </div>
+                {items.slice(0, 6).map((it) => (
+                  <button
+                    key={it.id}
+                    type="button"
+                    onClick={() => {
+                      setSearchOpen(false)
+                      setDrawerItem(it)
+                    }}
+                    className="w-full text-left px-3 py-2.5 rounded-xl gallery-transition"
+                    style={{ backgroundColor: 'transparent' }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.backgroundColor = 'var(--g-subtle)'
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.backgroundColor = 'transparent'
+                    }}
+                  >
+                    <div className="flex items-baseline justify-between gap-2 text-[13px]">
+                      <span className="font-semibold truncate">{it.source_channel}</span>
+                      <span className="tabular-nums shrink-0 text-[12px]" style={{ color: 'var(--g-faint)' }}>
+                        {it.created_display}
+                      </span>
+                    </div>
+                    <p className="text-[13.5px] line-clamp-1 mt-0.5" style={{ color: 'var(--g-muted)' }}>
+                      {it.content}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== IMMERSIVE READING DETAIL DRAWER ==================== */}
       {drawerItem && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/30 backdrop-blur-[1px]"
+          className="fixed inset-0 z-50 flex justify-end bg-black/35 backdrop-blur-[2px]"
           onClick={() => setDrawerItem(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[540px] h-full overflow-y-auto px-6 sm:px-8 py-6 space-y-6 shadow-2xl"
-            style={{ backgroundColor: 'var(--r-bg)', color: 'var(--r-ink)' }}
+            className="w-full max-w-[560px] h-full overflow-y-auto px-6 sm:px-9 py-7 space-y-6 shadow-2xl"
+            style={{ backgroundColor: 'var(--g-paper)', color: 'var(--g-ink)' }}
           >
             <div
-              className="flex items-center justify-between pb-4"
-              style={{ borderBottom: '1px solid var(--r-border)' }}
+              className="flex items-start justify-between gap-3 pb-4"
+              style={{ borderBottom: '1px solid var(--g-rule)' }}
             >
               <div className="min-w-0">
-                <div className="text-[16px] font-semibold truncate">{drawerItem.source_channel}</div>
-                <div className="text-[13px] tabular-nums mt-0.5" style={{ color: 'var(--r-muted)' }}>
+                <div className="font-editorial text-[20px] font-semibold truncate">
+                  {drawerItem.source_channel}
+                </div>
+                <div className="text-[13px] tabular-nums mt-1" style={{ color: 'var(--g-muted)' }}>
                   {drawerItem.created_display}
                   {drawerItem.target_channel ? ` · 同步至 ${drawerItem.target_channel}` : ''}
                 </div>
@@ -1318,8 +1867,8 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               <button
                 type="button"
                 onClick={() => setDrawerItem(null)}
-                className="p-2 rounded-full reader-transition"
-                style={{ color: 'var(--r-muted)' }}
+                className="p-2 rounded-full gallery-transition"
+                style={{ backgroundColor: 'var(--g-subtle)', color: 'var(--g-muted)' }}
                 aria-label="关闭阅读抽屉"
               >
                 <X className="w-4 h-4" />
@@ -1328,16 +1877,18 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
 
             {drawerItem.edited && (
               <div
-                className="px-4 py-3 rounded-xl text-[13px] leading-relaxed"
-                style={{ backgroundColor: 'var(--r-subtle)', color: 'var(--r-muted)' }}
+                className="px-4 py-3 rounded-xl text-[13.5px] leading-relaxed"
+                style={{ backgroundColor: 'var(--g-subtle)', color: 'var(--g-muted)' }}
               >
-                此消息在源频道更新后已于{' '}
-                <span className="tabular-nums font-medium">{drawerItem.last_edited_at || '24h 内'}</span>{' '}
+                源频道消息已于{' '}
+                <span className="tabular-nums font-medium" style={{ color: 'var(--g-ink)' }}>
+                  {drawerItem.last_edited_at || '24 小时内'}
+                </span>{' '}
                 自动同步修订（累计 {drawerItem.edit_count} 次）。
               </div>
             )}
 
-            <div className="text-[15.5px] leading-[1.82] whitespace-pre-wrap break-words">
+            <div className="text-[16px] leading-[1.86] whitespace-pre-wrap break-words">
               {renderInlineLinks(drawerItem.content)}
             </div>
 
@@ -1345,14 +1896,14 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               drawerItem.original_text.trim() !== drawerItem.content.trim() && (
                 <div
                   className="pt-5 space-y-2"
-                  style={{ borderTop: '1px solid var(--r-border)' }}
+                  style={{ borderTop: '1px solid var(--g-rule)' }}
                 >
-                  <div className="text-[13px] font-medium" style={{ color: 'var(--r-muted)' }}>
+                  <div className="text-[13px] font-medium" style={{ color: 'var(--g-muted)' }}>
                     原始消息原文
                   </div>
                   <div
-                    className="text-[14px] leading-[1.7] whitespace-pre-wrap break-words"
-                    style={{ color: 'var(--r-muted)' }}
+                    className="text-[14px] leading-[1.74] whitespace-pre-wrap break-words"
+                    style={{ color: 'var(--g-muted)' }}
                   >
                     {drawerItem.original_text}
                   </div>
@@ -1360,14 +1911,14 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               )}
 
             <div
-              className="pt-4 flex flex-wrap items-center gap-4 text-[14px]"
-              style={{ borderTop: '1px solid var(--r-border)' }}
+              className="pt-4 flex flex-wrap items-center gap-5 text-[14px]"
+              style={{ borderTop: '1px solid var(--g-rule)' }}
             >
               <button
                 type="button"
                 onClick={() => toggleBookmark(drawerItem)}
                 className="inline-flex items-center gap-1.5 font-medium"
-                style={{ color: bookmarkSet.has(drawerItem.id) ? 'var(--r-accent)' : 'var(--r-ink)' }}
+                style={{ color: bookmarkSet.has(drawerItem.id) ? 'var(--g-accent)' : 'var(--g-ink)' }}
               >
                 <Bookmark
                   className={`w-4 h-4 ${bookmarkSet.has(drawerItem.id) ? 'fill-current' : ''}`}
@@ -1378,7 +1929,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                 type="button"
                 onClick={() => copyContent(drawerItem.id, drawerItem.content)}
                 className="inline-flex items-center gap-1.5 font-medium"
-                style={{ color: 'var(--r-ink)' }}
+                style={{ color: 'var(--g-ink)' }}
               >
                 <Copy className="w-4 h-4" />
                 复制全文
@@ -1389,7 +1940,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1 font-medium hover:underline"
-                  style={{ color: 'var(--r-accent)' }}
+                  style={{ color: 'var(--g-accent)' }}
                 >
                   查看 Telegram 原帖
                   <ArrowUpRight className="w-4 h-4" />

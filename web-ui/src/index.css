@@ -19,47 +19,99 @@
   font-family: var(--font-serif);
 }
 
-.reader-surface {
-  --r-bg: #ffffff;
-  --r-subtle: #f7f8fa;
-  --r-hover: #f3f5f8;
-  --r-border: #e7e9ec;
-  --r-ink: #0f1419;
-  --r-muted: #536471;
-  --r-faint: #8795a1;
-  --r-accent: #1d6fe2;
-  --r-accent-soft: #eef5ff;
-  --r-glass: rgba(255, 255, 255, 0.86);
-  background-color: var(--r-bg);
-  color: var(--r-ink);
+/* ==================== Gallery Theme 1: 纸白 (Porcelain) ==================== */
+.gallery-surface {
+  --g-canvas: #f8f8f6;
+  --g-paper: #ffffff;
+  --g-subtle: #f1f0ec;
+  --g-hover: rgba(20, 20, 19, 0.026);
+  --g-rule: #e6e4de;
+  --g-rule-strong: #1c1b18;
+  --g-ink: #161614;
+  --g-muted: #58574f;
+  --g-faint: #8c8a80;
+  --g-accent: #1d4ed8;
+  --g-accent-soft: rgba(29, 78, 216, 0.08);
+  --g-glass: rgba(248, 248, 246, 0.84);
+  --g-shadow: 0 1px 2px rgba(20, 20, 19, 0.04), 0 14px 36px -20px rgba(20, 20, 19, 0.12);
+  /* Featured dark broadsheet masthead card */
+  --g-edition-bg: #151513;
+  --g-edition-ink: #f6f5f0;
+  --g-edition-muted: #aba89d;
+  --g-edition-faint: #78756c;
+  --g-edition-rule: rgba(246, 245, 240, 0.13);
+  --g-edition-accent: #d9b87a;
+  --g-edition-btn-bg: #f6f5f0;
+  --g-edition-btn-ink: #151513;
+  background-color: var(--g-canvas);
+  color: var(--g-ink);
 }
 
-.reader-surface.reader-dark {
-  --r-bg: #0b0d10;
-  --r-subtle: #12161c;
-  --r-hover: #171c24;
-  --r-border: #202630;
-  --r-ink: #f1f4f8;
-  --r-muted: #8b949e;
-  --r-faint: #646e7a;
-  --r-accent: #58a6ff;
-  --r-accent-soft: rgba(88, 166, 255, 0.12);
-  --r-glass: rgba(11, 13, 16, 0.84);
+/* ==================== Gallery Theme 2: 暖宣 (Parchment) ==================== */
+.gallery-surface[data-theme='parchment'] {
+  --g-canvas: #f3ede2;
+  --g-paper: #faf6ee;
+  --g-subtle: #eae2d3;
+  --g-hover: rgba(34, 27, 20, 0.032);
+  --g-rule: #dfd5c4;
+  --g-rule-strong: #231c15;
+  --g-ink: #1e1914;
+  --g-muted: #5e5346;
+  --g-faint: #8f8272;
+  --g-accent: #9a3412;
+  --g-accent-soft: rgba(154, 52, 18, 0.09);
+  --g-glass: rgba(243, 237, 226, 0.86);
+  --g-shadow: 0 1px 2px rgba(34, 27, 20, 0.05), 0 16px 38px -22px rgba(34, 27, 20, 0.16);
+  /* Deep archival espresso broadsheet */
+  --g-edition-bg: #221c16;
+  --g-edition-ink: #f7f1e6;
+  --g-edition-muted: #b5a897;
+  --g-edition-faint: #847768;
+  --g-edition-rule: rgba(247, 241, 230, 0.14);
+  --g-edition-accent: #e09f67;
+  --g-edition-btn-bg: #f7f1e6;
+  --g-edition-btn-ink: #221c16;
 }
 
-.reader-transition {
-  transition-property: color, background-color, border-color, opacity, transform;
-  transition-duration: 160ms;
+/* ==================== Gallery Theme 3: 墨黑 (Obsidian) ==================== */
+.gallery-surface[data-theme='obsidian'] {
+  --g-canvas: #0c0d0f;
+  --g-paper: #131519;
+  --g-subtle: #1b1e24;
+  --g-hover: rgba(255, 255, 255, 0.032);
+  --g-rule: #232730;
+  --g-rule-strong: #e8e6df;
+  --g-ink: #f0efe9;
+  --g-muted: #98978f;
+  --g-faint: #676660;
+  --g-accent: #7aa8ff;
+  --g-accent-soft: rgba(122, 168, 255, 0.12);
+  --g-glass: rgba(12, 13, 15, 0.84);
+  --g-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 18px 42px -20px rgba(0, 0, 0, 0.7);
+  /* Specular graphite edition sheet */
+  --g-edition-bg: #171a20;
+  --g-edition-ink: #f5f4ef;
+  --g-edition-muted: #a2a39e;
+  --g-edition-faint: #6d6f6b;
+  --g-edition-rule: rgba(255, 255, 255, 0.1);
+  --g-edition-accent: #d9b87a;
+  --g-edition-btn-bg: #f5f4ef;
+  --g-edition-btn-ink: #111317;
+}
+
+.gallery-transition {
+  transition-property: color, background-color, border-color, opacity, transform, box-shadow;
+  transition-duration: 180ms;
   transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .reader-transition {
+  .gallery-transition {
     transition-duration: 0ms;
   }
 }
 
-/* Custom sleek scrollbars */
+/* Refined thin scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -70,10 +122,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: rgba(140, 138, 128, 0.35);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: rgba(140, 138, 128, 0.58);
 }
