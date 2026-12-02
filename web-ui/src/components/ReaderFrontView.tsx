@@ -1082,20 +1082,22 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[13px] font-medium gallery-transition"
-              style={{
-                color: 'var(--g-muted)',
-                border: '1px solid var(--g-rule)',
-                backgroundColor: 'var(--g-paper)',
-              }}
-              title="进入管理后台"
-            >
-              <Settings className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">后台</span>
-            </button>
+            {(!auth?.authenticated || isAdmin) && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[13px] font-medium gallery-transition"
+                style={{
+                  color: 'var(--g-muted)',
+                  border: '1px solid var(--g-rule)',
+                  backgroundColor: 'var(--g-paper)',
+                }}
+                title="进入管理后台"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline">后台</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -1606,16 +1608,18 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                     分享简报
                   </button>
                 )}
-                <button
-                  type="button"
-                  disabled={generatingBriefing}
-                  onClick={handleGenerateBriefing}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13.5px] font-medium gallery-transition disabled:opacity-60"
-                  style={{ backgroundColor: 'var(--g-ink)', color: 'var(--g-paper)' }}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  {generatingBriefing ? '正在撰稿...' : '生成 AI 简报'}
-                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    disabled={generatingBriefing}
+                    onClick={handleGenerateBriefing}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13.5px] font-medium gallery-transition disabled:opacity-60"
+                    style={{ backgroundColor: 'var(--g-ink)', color: 'var(--g-paper)' }}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {generatingBriefing ? '正在撰稿...' : '生成 AI 简报'}
+                  </button>
+                )}
               </div>
             </div>
 
