@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CheckCircle2,
+  ChevronDown,
   CloudDownload,
   Copy,
   Cpu,
@@ -68,9 +69,23 @@ export const AIProvidersView: React.FC<AIProvidersViewProps> = ({
   const [config, setConfig] = useState<AIConfigData | null>(null)
   const [loading, setLoading] = useState(true)
 
-  // Default model
+  // Default model & custom searchable picker
   const [defaultModel, setDefaultModel] = useState('')
   const [savingDefault, setSavingDefault] = useState(false)
+  const [modelPickerOpen, setModelPickerOpen] = useState(false)
+  const [modelPickerSearch, setModelPickerSearch] = useState('')
+  const modelPickerRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!modelPickerOpen) return
+    const onDocClick = (e: MouseEvent) => {
+      if (modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
+        setModelPickerOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDocClick)
+    return () => document.removeEventListener('mousedown', onDocClick)
+  }, [modelPickerOpen])
 
   // Providers filter & drafts
   const [groupFilter, setGroupFilter] = useState('all')
@@ -184,6 +199,29 @@ export const AIProvidersView: React.FC<AIProvidersViewProps> = ({
   const providers = config?.providers || []
   const oauthStatus: OpenAIOAuthStatus | undefined = config?.openai_oauth
   const configuredCount = providers.filter((p) => p.configured).length
+
+  const groupedModelOptions = useMemo(() => {
+    const configuredSet = new Set(providers.filter((p) => p.configured).map((p) => p.id))
+    const q = modelPickerSearch.trim().toLowerCase()
+    const entries = Object.entries(modelsMap)
+      .map(([groupKey, list]) => {
+        const matched = q
+          ? list.filter((m) => m.toLowerCase().includes(q) || groupKey.toLowerCase().includes(q))
+          : list
+        return {
+          groupKey,
+          configured: configuredSet.has(groupKey),
+          models: matched,
+        }
+      })
+      .filter((g) => g.models.length > 0)
+
+    entries.sort((a, b) => {
+      if (a.configured !== b.configured) return a.configured ? -1 : 1
+      return a.groupKey.localeCompare(b.groupKey)
+    })
+    return entries
+  }, [modelsMap, providers, modelPickerSearch])
 
   const filteredProviders = useMemo(() => {
     return providers.filter((p) => {
@@ -600,13 +638,98 @@ export const AIProvidersView: React.FC<AIProvidersViewProps> = ({
 
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full lg:w-auto lg:justify-end">
           <span className="text-xs font-medium text-slate-500 whitespace-nowrap">全局默认模型</span>
-          <input
-            list="all-ai-models-list"
-            value={defaultModel}
-            onChange={(e) => setDefaultModel(e.target.value)}
-            placeholder="例如 gpt-4o-mini / gpt-5.3-codex"
-            className="flex-1 sm:flex-initial sm:w-52 min-w-0 px-3 py-1.5 text-xs sm:text-sm border border-slate-300 rounded-xl bg-slate-50 focus:bg-white"
-          />
+          <div ref={modelPickerRef} className="relative flex-1 sm:flex-initial sm:w-60 min-w-0">
+            <div className="relative flex items-center">
+              <input
+                type="text"
+                value={defaultModel}
+                onFocus={() => {
+                  setModelPickerSearch('')
+                  setModelPickerOpen(true)
+                }}
+                onChange={(e) => {
+                  setDefaultModel(e.target.value)
+                  setModelPickerSearch(e.target.value)
+                  setModelPickerOpen(true)
+                }}
+                placeholder="搜索或输入模型名（如 gpt-4o-mini）"
+                className="w-full pl-3 pr-8 py-1.5 text-xs sm:text-sm border border-slate-300 rounded-xl bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/25 focus:border-sky-500"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setModelPickerSearch('')
+                  setModelPickerOpen((o) => !o)
+                }}
+                aria-label="展开全部可用模型"
+                className="absolute right-2 p-0.5 text-slate-400 hover:text-slate-700"
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+            </div>
+
+            {modelPickerOpen && (
+              <div className="absolute right-0 mt-1.5 w-80 max-w-[90vw] bg-white border border-slate-200 rounded-2xl shadow-xl z-40 overflow-hidden">
+                <div className="p-2 border-b border-slate-100 flex items-center gap-2">
+                  <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <input
+                    type="text"
+                    value={modelPickerSearch}
+                    onChange={(e) => setModelPickerSearch(e.target.value)}
+                    placeholder={`筛选 ${allModelNames.length} 个模型（优先显示已配置渠道）...`}
+                    className="flex-1 text-xs bg-transparent focus:outline-none text-slate-800"
+                  />
+                  {modelPickerSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setModelPickerSearch('')}
+                      className="text-[11px] text-slate-400 hover:text-slate-700"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-72 overflow-y-auto p-1.5 space-y-2">
+                  {groupedModelOptions.length === 0 ? (
+                    <div className="py-4 text-center text-xs text-slate-400">
+                      未匹配目录模型，可直接输入自定义模型名并点击「设为默认」
+                    </div>
+                  ) : (
+                    groupedModelOptions.map((g) => (
+                      <div key={g.groupKey} className="space-y-0.5">
+                        <div className="px-2 py-1 flex items-center justify-between text-[11px] font-semibold text-slate-400 uppercase">
+                          <span>{g.groupKey}</span>
+                          {g.configured && (
+                            <span className="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 normal-case">
+                              已配置
+                            </span>
+                          )}
+                        </div>
+                        {g.models.map((m) => (
+                          <button
+                            key={`${g.groupKey}-${m}`}
+                            type="button"
+                            onClick={() => {
+                              setDefaultModel(m)
+                              setModelPickerOpen(false)
+                            }}
+                            className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition ${
+                              defaultModel === m
+                                ? 'bg-sky-50 text-sky-700'
+                                : 'text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <span className="truncate">{m}</span>
+                            {defaultModel === m && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                          </button>
+                        ))}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
           <button
             onClick={handleSaveDefaultModel}
             disabled={savingDefault}

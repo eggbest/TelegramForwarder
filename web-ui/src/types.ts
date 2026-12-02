@@ -371,6 +371,14 @@ export interface SiteSettings {
   title: string
   subtitle: string
   public_feed: boolean
+  briefing_auto_enabled?: boolean
+  briefing_schedule_time?: string
+  briefing_model?: string
+  briefing_last_run_date?: string
+  briefing_last_run_at?: string
+  briefing_last_status?: string
+  briefing_next_run?: string
+  timezone?: string
 }
 
 export interface StreamItem {

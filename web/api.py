@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import json
@@ -2216,25 +2217,44 @@ async def test_ai_provider_connection(
     started = time.perf_counter()
 
     try:
-        # 1. OpenAI OAuth mode
+        # 1. OpenAI OAuth mode (auto-probe compatible ChatGPT/Codex models across Plus/ProLite/Pro)
         if cfg["id"] == "openai_oauth" or cfg.get("auth_mode") == "oauth":
             from ai.openai_oauth_provider import OpenAIOAuthProvider
 
-            test_model = (payload.model if payload and payload.model else None) or "gpt-5.3-codex"
-            oauth_provider = OpenAIOAuthProvider(default_model=test_model)
-            reply = await oauth_provider.process_message(
-                message="Reply with exactly: OK",
-                prompt="You are a health check responder. Reply with OK.",
-                model=test_model,
-            )
+            if payload and payload.model and payload.model.strip():
+                candidates = [payload.model.strip()]
+            else:
+                candidates = [
+                    "gpt-5.1-codex-mini",
+                    "gpt-5.1-codex",
+                    "gpt-5.2-codex",
+                    "gpt-5-codex",
+                    "gpt-5",
+                    "gpt-5.3-codex",
+                ]
+
+            last_err = ""
+            for test_model in candidates:
+                oauth_provider = OpenAIOAuthProvider(default_model=test_model)
+                reply = await oauth_provider.process_message(
+                    message="Reply with exactly: OK",
+                    prompt="You are a health check responder. Reply with OK.",
+                    model=test_model,
+                )
+                if not reply.startswith("AI处理失败"):
+                    elapsed_ms = int((time.perf_counter() - started) * 1000)
+                    return {
+                        "ok": True,
+                        "latency_ms": elapsed_ms,
+                        "message": f"OpenAI OAuth 连通正常 ({test_model})，返回: {reply[:60]}",
+                    }
+                last_err = reply
+                # Stop probing early on auth/network errors rather than unsupported-model 400s
+                if "返回 400" not in reply and "not supported" not in reply.lower():
+                    break
+
             elapsed_ms = int((time.perf_counter() - started) * 1000)
-            if reply.startswith("AI处理失败"):
-                return {"ok": False, "latency_ms": elapsed_ms, "message": reply}
-            return {
-                "ok": True,
-                "latency_ms": elapsed_ms,
-                "message": f"OpenAI OAuth 连通正常 ({test_model})，返回: {reply[:60]}",
-            }
+            return {"ok": False, "latency_ms": elapsed_ms, "message": last_err}
 
         api_key = (cfg.get("api_key") or "").strip()
         if not api_key and not cfg.get("allow_empty_key"):
@@ -2944,11 +2964,45 @@ def import_backup(payload: Dict[str, Any], user: User = Depends(require_user)):
 SITE_SETTINGS_PATH = Path("./db/site_settings.json")
 
 
+def _validate_hhmm(raw: str, fallback: str = "19:00") -> str:
+    s = (raw or "").strip()
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", s)
+    if not m:
+        return fallback
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return f"{hh:02d}:{mm:02d}"
+    return fallback
+
+
+def _compute_next_briefing_run(cfg: Dict[str, Any]) -> str:
+    if not cfg.get("briefing_auto_enabled", True):
+        return "未启用"
+    sched = _validate_hhmm(str(cfg.get("briefing_schedule_time") or "19:00"))
+    hh, mm = (int(x) for x in sched.split(":"))
+    tz = pytz.timezone(DEFAULT_TIMEZONE)
+    now = datetime.now(tz)
+    today_str = now.strftime("%Y-%m-%d")
+    scheduled_today = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    already_ran_today = cfg.get("briefing_last_run_date") == today_str
+    if not already_ran_today and now < scheduled_today:
+        return f"今天 {sched} ({DEFAULT_TIMEZONE})"
+    if not already_ran_today and now >= scheduled_today:
+        return f"即将执行（今日 {sched} 补跑）"
+    return f"明天 {sched} ({DEFAULT_TIMEZONE})"
+
+
 def _load_site_settings() -> Dict[str, Any]:
-    defaults = {
+    defaults: Dict[str, Any] = {
         "title": "Signal",
         "subtitle": "克制、实时的频道信息流与每日情报简报",
         "public_feed": True,
+        "briefing_auto_enabled": True,
+        "briefing_schedule_time": "19:00",
+        "briefing_model": "",
+        "briefing_last_run_date": "",
+        "briefing_last_run_at": "",
+        "briefing_last_status": "",
     }
     if not SITE_SETTINGS_PATH.exists():
         return defaults
@@ -2959,10 +3013,26 @@ def _load_site_settings() -> Dict[str, Any]:
                 "title": str(raw.get("title") or defaults["title"]).strip() or defaults["title"],
                 "subtitle": str(raw.get("subtitle") or defaults["subtitle"]).strip() or defaults["subtitle"],
                 "public_feed": bool(raw.get("public_feed", True)),
+                "briefing_auto_enabled": bool(raw.get("briefing_auto_enabled", True)),
+                "briefing_schedule_time": _validate_hhmm(
+                    str(raw.get("briefing_schedule_time") or "19:00")
+                ),
+                "briefing_model": str(raw.get("briefing_model") or "").strip(),
+                "briefing_last_run_date": str(raw.get("briefing_last_run_date") or "").strip(),
+                "briefing_last_run_at": str(raw.get("briefing_last_run_at") or "").strip(),
+                "briefing_last_status": str(raw.get("briefing_last_status") or "").strip(),
             }
     except Exception:
         pass
     return defaults
+
+
+def _enrich_site_settings(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        **cfg,
+        "timezone": DEFAULT_TIMEZONE,
+        "briefing_next_run": _compute_next_briefing_run(cfg),
+    }
 
 
 def _save_site_settings(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -2970,13 +3040,16 @@ def _save_site_settings(data: Dict[str, Any]) -> Dict[str, Any]:
     current = _load_site_settings()
     current.update(data)
     SITE_SETTINGS_PATH.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
-    return current
+    return _enrich_site_settings(current)
 
 
 class SiteSettingsUpdate(BaseModel):
     title: Optional[str] = None
     subtitle: Optional[str] = None
     public_feed: Optional[bool] = None
+    briefing_auto_enabled: Optional[bool] = None
+    briefing_schedule_time: Optional[str] = None
+    briefing_model: Optional[str] = None
 
 
 class BriefingGenerateRequest(BaseModel):
@@ -3230,7 +3303,7 @@ def _collect_stream_entries(session) -> List[Dict[str, Any]]:
 
 @api_router.get("/site-settings")
 def get_site_settings():
-    return _load_site_settings()
+    return _enrich_site_settings(_load_site_settings())
 
 
 @api_router.put("/site-settings")
@@ -3242,6 +3315,15 @@ def update_site_settings(payload: SiteSettingsUpdate, user: User = Depends(requi
         patch["subtitle"] = payload.subtitle.strip()
     if payload.public_feed is not None:
         patch["public_feed"] = bool(payload.public_feed)
+    if payload.briefing_auto_enabled is not None:
+        patch["briefing_auto_enabled"] = bool(payload.briefing_auto_enabled)
+    if payload.briefing_schedule_time is not None:
+        s = payload.briefing_schedule_time.strip()
+        if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", s):
+            raise HTTPException(status_code=400, detail="定时更新时间格式须为 HH:MM（如 19:00）")
+        patch["briefing_schedule_time"] = _validate_hhmm(s)
+    if payload.briefing_model is not None:
+        patch["briefing_model"] = payload.briefing_model.strip()
     return _save_site_settings(patch)
 
 
@@ -3510,39 +3592,42 @@ def get_public_briefings(
         session.close()
 
 
-@api_router.post("/briefings/generate")
-async def generate_daily_briefing(
-    payload: Optional[BriefingGenerateRequest] = None,
-    user: User = Depends(require_user),
-):
+async def generate_and_store_daily_briefing(
+    target_date: Optional[str] = None,
+    model: Optional[str] = None,
+    channel: Optional[str] = None,
+    raise_if_empty: bool = True,
+) -> Optional[Dict[str, Any]]:
     tz = pytz.timezone(DEFAULT_TIMEZONE)
     today_str = datetime.now(tz).strftime("%Y-%m-%d")
-    target_date = (payload.date.strip() if payload and payload.date else "") or today_str
-    target_channel = (payload.channel.strip() if payload and payload.channel else "") or None
-    requested_model = (payload.model.strip() if payload and payload.model else "") or get_effective_default_model()
+    resolved_date = (target_date or "").strip() or today_str
+    target_channel = (channel or "").strip() or None
+    requested_model = (model or "").strip() or get_effective_default_model()
 
     session = get_session()
     try:
         all_items = _collect_stream_entries(session)
-        day_items = [it for it in all_items if it["created_date"] == target_date]
-        if not day_items and target_date == today_str:
+        day_items = [it for it in all_items if it["created_date"] == resolved_date]
+        if not day_items and resolved_date == today_str:
             day_items = all_items[:40]
         if target_channel:
             day_items = [it for it in day_items if it["source_channel"] == target_channel]
 
         if not day_items:
-            raise HTTPException(status_code=400, detail=f"{target_date} 暂无已转发消息可供生成简报")
+            if raise_if_empty:
+                raise HTTPException(status_code=400, detail=f"{resolved_date} 暂无已转发消息可供生成简报")
+            return None
 
         channels_used = sorted({it["source_channel"] for it in day_items})
         digest_input_lines = []
         for idx, it in enumerate(day_items[:60], 1):
-            body = " ".join(it["content"].split())[:360]
+            body = _strip_markdown_for_preview(it["content"])[:360]
             digest_input_lines.append(f"[{idx}] ({it['source_channel']} · {it['created_time']}) {body}")
         digest_input = "\n".join(digest_input_lines)
 
         prompt = (
             "你是一位极其克制、专业、注重信息密度的中文科技与资讯编辑（类似 Monocle / 澎湃早报 / 精品情报周刊风格）。\n"
-            f"请根据 {target_date} 收集到的多频道消息，撰写一份优雅清晰的每日简报。\n"
+            f"请根据 {resolved_date} 收集到的多频道消息，撰写一份优雅清晰的每日简报。\n"
             "请严格返回合法 JSON 对象（不要输出 Markdown 代码块以外的额外文字），结构如下：\n"
             "{\n"
             '  "title": "不超过24字的精炼中文刊头标题（勿堆砌感叹号）",\n'
@@ -3570,9 +3655,13 @@ async def generate_daily_briefing(
                 raise RuntimeError(raw or "AI 返回空内容")
 
             fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, flags=re.S | re.I)
-            candidate = fence.group(1) if fence else (re.search(r"\{.*\}", raw, flags=re.S).group(0) if re.search(r"\{.*\}", raw, flags=re.S) else "")
+            candidate = (
+                fence.group(1)
+                if fence
+                else (re.search(r"\{.*\}", raw, flags=re.S).group(0) if re.search(r"\{.*\}", raw, flags=re.S) else "")
+            )
             parsed = json.loads(candidate) if candidate else {}
-            title = str(parsed.get("title") or f"{target_date} 每日情报简报").strip()
+            title = str(parsed.get("title") or f"{resolved_date} 每日情报简报").strip()
             lead = str(parsed.get("lead") or "").strip()
             if isinstance(parsed.get("highlights"), list):
                 highlights = [
@@ -3587,7 +3676,7 @@ async def generate_daily_briefing(
             content = str(parsed.get("content") or raw).strip()
         except Exception as ai_err:
             logger.info(f"AI 生成每日简报降级为结构化摘要: {ai_err}")
-            fallback = _build_heuristic_briefing(target_date, day_items)
+            fallback = _build_heuristic_briefing(resolved_date, day_items)
             title = fallback["title"]
             lead = fallback["lead"]
             highlights = fallback["highlights"]
@@ -3595,7 +3684,7 @@ async def generate_daily_briefing(
             model_used = f"结构化速览（AI 未就绪: {str(ai_err)[:60]}）"
 
         row = DailyBriefing(
-            briefing_date=target_date,
+            briefing_date=resolved_date,
             title=title,
             lead=lead,
             content=content,
@@ -3608,9 +3697,107 @@ async def generate_daily_briefing(
         )
         session.add(row)
         session.commit()
-        return {"success": True, "briefing": _serialize_briefing(row)}
+        return _serialize_briefing(row)
     finally:
         session.close()
+
+
+async def run_daily_briefing_scheduler_tick() -> None:
+    """Check whether today's scheduled daily briefing (default 19:00) is due and generate it once."""
+    cfg = _load_site_settings()
+    if not cfg.get("briefing_auto_enabled", True):
+        return
+
+    sched = _validate_hhmm(str(cfg.get("briefing_schedule_time") or "19:00"))
+    hh, mm = (int(x) for x in sched.split(":"))
+    tz = pytz.timezone(DEFAULT_TIMEZONE)
+    now = datetime.now(tz)
+    today_str = now.strftime("%Y-%m-%d")
+
+    if cfg.get("briefing_last_run_date") == today_str:
+        return
+
+    scheduled_dt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if now < scheduled_dt:
+        return
+
+    # Mark today's date before running to guarantee single execution per day
+    now_disp = now.strftime("%Y-%m-%d %H:%M:%S")
+    _save_site_settings(
+        {
+            "briefing_last_run_date": today_str,
+            "briefing_last_run_at": now_disp,
+            "briefing_last_status": "正在生成...",
+        }
+    )
+
+    try:
+        briefing = await generate_and_store_daily_briefing(
+            target_date=today_str,
+            model=cfg.get("briefing_model") or None,
+            raise_if_empty=False,
+        )
+        if briefing:
+            status_msg = f"已自动更新：{briefing['title']}（{briefing['model_used']}）"
+            logger.info(f"每日简报定时任务完成 ({sched}): {briefing['title']}")
+        else:
+            status_msg = f"{today_str} 暂无消息，已跳过"
+            logger.info(f"每日简报定时任务 ({sched}): {status_msg}")
+        _save_site_settings(
+            {
+                "briefing_last_run_date": today_str,
+                "briefing_last_run_at": datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S"),
+                "briefing_last_status": status_msg,
+            }
+        )
+    except Exception as exc:
+        logger.error(f"每日简报定时任务执行失败: {exc}")
+        _save_site_settings(
+            {
+                "briefing_last_run_date": today_str,
+                "briefing_last_run_at": datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S"),
+                "briefing_last_status": f"执行异常：{str(exc)[:100]}",
+            }
+        )
+
+
+async def daily_briefing_scheduler_loop() -> None:
+    """Background asyncio loop that checks every 30s to trigger the daily 19:00 briefing update."""
+    logger.info(f"每日简报定时更新器已启动（时区: {DEFAULT_TIMEZONE}，默认每日 19:00）")
+    # Short initial delay so DB & startup finish cleanly
+    await asyncio.sleep(5)
+    while True:
+        try:
+            await run_daily_briefing_scheduler_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.debug(f"每日简报定时检查异常: {e}")
+        await asyncio.sleep(30)
+
+
+@api_router.post("/briefings/generate")
+async def generate_daily_briefing(
+    payload: Optional[BriefingGenerateRequest] = None,
+    user: User = Depends(require_user),
+):
+    briefing = await generate_and_store_daily_briefing(
+        target_date=payload.date if payload else None,
+        model=payload.model if payload else None,
+        channel=payload.channel if payload else None,
+        raise_if_empty=True,
+    )
+    tz = pytz.timezone(DEFAULT_TIMEZONE)
+    now = datetime.now(tz)
+    if briefing and briefing.get("briefing_date") == now.strftime("%Y-%m-%d"):
+        _save_site_settings(
+            {
+                "briefing_last_run_date": briefing["briefing_date"],
+                "briefing_last_run_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+                "briefing_last_status": f"手动更新：{briefing['title']}",
+            }
+        )
+    return {"success": True, "briefing": briefing}
 
 
 @api_router.delete("/briefings/{briefing_id}")

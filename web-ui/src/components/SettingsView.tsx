@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
   CheckCircle2,
+  Clock,
   Download,
   Globe,
   KeyRound,
@@ -8,6 +9,7 @@ import {
   Save,
   Send,
   ShieldCheck,
+  Sparkles,
   Upload,
 } from 'lucide-react'
 import { api } from '../api'
@@ -38,6 +40,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [siteTitle, setSiteTitle] = useState('Signal')
   const [siteSubtitle, setSiteSubtitle] = useState('')
   const [publicFeed, setPublicFeed] = useState(true)
+  const [briefingAutoEnabled, setBriefingAutoEnabled] = useState(true)
+  const [briefingTime, setBriefingTime] = useState('19:00')
+  const [briefingModel, setBriefingModel] = useState('')
+  const [briefingNextRun, setBriefingNextRun] = useState('')
+  const [briefingLastRunAt, setBriefingLastRunAt] = useState('')
+  const [briefingLastStatus, setBriefingLastStatus] = useState('')
+  const [runningBriefingNow, setRunningBriefingNow] = useState(false)
   const [savingSite, setSavingSite] = useState(false)
 
   // Email delivery settings (SMTP / Resend)
@@ -83,6 +92,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setSiteTitle(s.title)
         setSiteSubtitle(s.subtitle)
         setPublicFeed(s.public_feed)
+        setBriefingAutoEnabled(s.briefing_auto_enabled !== false)
+        setBriefingTime(s.briefing_schedule_time || '19:00')
+        setBriefingModel(s.briefing_model || '')
+        setBriefingNextRun(s.briefing_next_run || '')
+        setBriefingLastRunAt(s.briefing_last_run_at || '')
+        setBriefingLastStatus(s.briefing_last_status || '')
       })
       .catch(() => {})
 
@@ -114,16 +129,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     e.preventDefault()
     setSavingSite(true)
     try {
-      await api.updateSiteSettings({
+      const updated = await api.updateSiteSettings({
         title: siteTitle.trim() || 'Signal',
         subtitle: siteSubtitle.trim(),
         public_feed: publicFeed,
+        briefing_auto_enabled: briefingAutoEnabled,
+        briefing_schedule_time: briefingTime || '19:00',
+        briefing_model: briefingModel.trim(),
       })
-      notify('前台信息流设置已保存')
+      setBriefingNextRun(updated.briefing_next_run || '')
+      setBriefingLastRunAt(updated.briefing_last_run_at || '')
+      setBriefingLastStatus(updated.briefing_last_status || '')
+      notify('前台信息流与每日简报定时设置已保存')
     } catch (err) {
       notify(err instanceof Error ? err.message : '保存站点设置失败', 'error')
     } finally {
       setSavingSite(false)
+    }
+  }
+
+  const handleRunBriefingNow = async () => {
+    setRunningBriefingNow(true)
+    try {
+      const res = await api.generateDailyBriefing({
+        model: briefingModel.trim() || undefined,
+      })
+      notify(`今日简报已更新：${res.briefing.title}`)
+      const refreshed = await api.getSiteSettings()
+      setBriefingNextRun(refreshed.briefing_next_run || '')
+      setBriefingLastRunAt(refreshed.briefing_last_run_at || '')
+      setBriefingLastStatus(refreshed.briefing_last_status || '')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '生成每日简报失败', 'error')
+    } finally {
+      setRunningBriefingNow(false)
     }
   }
 
@@ -323,14 +362,107 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
           </label>
 
-          <button
-            type="submit"
-            disabled={savingSite}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-sm font-medium"
-          >
-            <Save className="w-4 h-4" />
-            {savingSite ? '保存中...' : '保存前台设置'}
-          </button>
+          {/* Scheduled Daily Briefing Auto-Update */}
+          <div className="rounded-2xl bg-slate-50/90 border border-slate-200/90 p-4 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={briefingAutoEnabled}
+                  onChange={(e) => setBriefingAutoEnabled(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-sky-600"
+                />
+                <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-800">
+                  <Clock className="w-4 h-4 text-sky-600" />
+                  每日定时自动更新每日简报
+                </span>
+              </label>
+              {briefingNextRun && (
+                <span className="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-xs font-medium text-slate-600 tabular-nums">
+                  下次更新：{briefingNextRun}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  每日更新时间（Asia/Shanghai）
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="time"
+                    value={briefingTime}
+                    onChange={(e) => setBriefingTime(e.target.value || '19:00')}
+                    className="px-3 py-1.5 text-sm border border-slate-300 rounded-xl bg-white tabular-nums"
+                  />
+                  <div className="flex items-center gap-1 text-xs">
+                    {(
+                      [
+                        ['08:00', '早报'],
+                        ['19:00', '晚7点'],
+                        ['22:00', '夜报'],
+                      ] as const
+                    ).map(([t, label]) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setBriefingTime(t)}
+                        className={`px-2 py-1 rounded-lg font-medium transition ${
+                          briefingTime === t
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  简报专用 AI 模型（选填，留空用全局默认）
+                </label>
+                <input
+                  type="text"
+                  value={briefingModel}
+                  onChange={(e) => setBriefingModel(e.target.value)}
+                  placeholder="例如 gpt-4o-mini / gpt-5.1-codex"
+                  className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-xl bg-white"
+                />
+              </div>
+            </div>
+
+            {(briefingLastRunAt || briefingLastStatus) && (
+              <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
+                {briefingLastRunAt && <span className="tabular-nums">上次更新：{briefingLastRunAt}</span>}
+                {briefingLastStatus && <span>· {briefingLastStatus}</span>}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="submit"
+              disabled={savingSite}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-sm font-medium"
+            >
+              <Save className="w-4 h-4" />
+              {savingSite ? '保存中...' : '保存前台与定时设置'}
+            </button>
+
+            <button
+              type="button"
+              disabled={runningBriefingNow}
+              onClick={handleRunBriefingNow}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-sm font-medium"
+            >
+              <Sparkles className="w-4 h-4 text-sky-600" />
+              {runningBriefingNow ? '正在生成今日简报...' : '立即更新今日简报'}
+            </button>
+          </div>
         </form>
       </div>
 

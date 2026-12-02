@@ -15,7 +15,7 @@ CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses"
 class OpenAIOAuthProvider(BaseAIProvider):
     """OpenAI provider authenticated via ChatGPT / Codex OAuth 2.0 subscription tokens."""
 
-    def __init__(self, default_model: str = "gpt-5.3-codex"):
+    def __init__(self, default_model: str = "gpt-5.1-codex"):
         super().__init__()
         self.default_model = default_model
         self.model: Optional[str] = None

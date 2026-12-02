@@ -1,8 +1,10 @@
+import asyncio
 import html
 import logging
 import os
 import re
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
@@ -20,11 +22,25 @@ from rss.app.api.endpoints import feed
 from rss.app.routes.auth import router as auth_router
 from rss.app.routes.rss import router as rss_router
 from utils.log_config import setup_logging
-from web.api import api_router, get_public_og_metadata
+from web.api import api_router, daily_briefing_scheduler_loop, get_public_og_metadata
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="TelegramForwarder Web Panel")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    briefing_task = asyncio.create_task(daily_briefing_scheduler_loop())
+    try:
+        yield
+    finally:
+        briefing_task.cancel()
+        try:
+            await briefing_task
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(title="TelegramForwarder Web Panel", lifespan=lifespan)
 
 # 本地开发支持 Vite 代理/跨域
 if os.getenv("WEB_CORS_ORIGINS"):
