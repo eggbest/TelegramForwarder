@@ -21,6 +21,7 @@ interface OverviewViewProps {
   onGoRules: () => void
   onGoAudit: (filter?: string) => void
   onGoSandbox: () => void
+  onGoAIProviders: () => void
   onGoSystem: () => void
   onCreateRule: () => void
 }
@@ -44,6 +45,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onGoRules,
   onGoAudit,
   onGoSandbox,
+  onGoAIProviders,
   onGoSystem,
   onCreateRule,
 }) => {
@@ -315,15 +317,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-500">已配置 AI 服务商</span>
-              <span className="font-semibold text-slate-700 tabular-nums">
-                {configuredProviders.length} / {ai_providers.length}
-              </span>
+              <span className="text-slate-500">AI 渠道与 OAuth 认证</span>
+              <button
+                onClick={onGoAIProviders}
+                className="font-semibold text-sky-600 hover:text-sky-700 tabular-nums"
+              >
+                {configuredProviders.length} / {ai_providers.length} 已配置 →
+              </button>
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {ai_providers.map((p) => (
+              {ai_providers.slice(0, 10).map((p) => (
                 <span
-                  key={p.name}
+                  key={p.id || p.name}
                   className={`px-2 py-0.5 rounded-md text-[11px] font-medium whitespace-nowrap ${
                     p.configured
                       ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
@@ -333,6 +338,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   {p.name}
                 </span>
               ))}
+              {ai_providers.length > 10 && (
+                <button
+                  onClick={onGoAIProviders}
+                  className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-sky-50 text-sky-700 hover:bg-sky-100 whitespace-nowrap"
+                >
+                  +{ai_providers.length - 10} 更多
+                </button>
+              )}
             </div>
           </div>
         </div>

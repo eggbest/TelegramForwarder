@@ -3,8 +3,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
+from ai.provider_store import get_effective_default_model
 from filters.base_filter import BaseFilter
-from utils.constants import DEFAULT_AI_MODEL
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +86,7 @@ async def evaluate_content_with_ai(
     """调用现有 AI Provider 执行结构化内容审查"""
     from ai import get_ai_provider
 
-    resolved_model = (model_name or "").strip() or DEFAULT_AI_MODEL
+    resolved_model = (model_name or "").strip() or get_effective_default_model()
     prompt = build_moderation_prompt(categories, custom_prompt, threshold)
     provider = await get_ai_provider(resolved_model)
     raw = await provider.process_message(message=message_text, prompt=prompt, model=resolved_model)
@@ -111,7 +111,7 @@ class AIModerationFilter(BaseFilter):
         model_name = (
             getattr(rule, "ai_filter_model", None)
             or getattr(rule, "ai_model", None)
-            or DEFAULT_AI_MODEL
+            or get_effective_default_model()
         )
         categories = parse_categories(getattr(rule, "ai_filter_categories", "ads,spam,nsfw,scam"))
         custom_prompt = getattr(rule, "ai_filter_prompt", "") or ""

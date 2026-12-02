@@ -185,10 +185,41 @@ export interface SessionFileStatus {
 }
 
 export interface AIProviderStatus {
+  id: string
   name: string
+  group: string
+  protocol: string
+  supports_oauth: boolean
+  allow_empty_key: boolean
   env_key: string
+  env_base: string
+  default_base_url: string
+  base_url: string
+  docs_url: string
+  description: string
+  auth_mode: 'api_key' | 'oauth' | string
+  enabled: boolean
   configured: boolean
   custom_base: boolean
+  source: 'web' | 'env' | 'oauth' | 'local' | 'none' | string
+  has_api_key: boolean
+  api_key_masked: string
+  extra_headers: Record<string, string>
+  is_custom: boolean
+  default_models: string[]
+}
+
+export interface OpenAIOAuthStatus {
+  connected: boolean
+  email: string
+  account_id: string
+  plan_type: string
+  has_refresh_token: boolean
+  expires_at: number
+  is_expired: boolean
+  login_method: string
+  token_masked: string
+  updated_at: number
 }
 
 export interface OverviewData {
@@ -291,6 +322,7 @@ export interface AIConfigData {
   default_ai_prompt: string
   default_summary_prompt: string
   providers: AIProviderStatus[]
+  openai_oauth: OpenAIOAuthStatus
   models_by_provider: Record<string, string[]>
   prompt_presets: MetaData['prompt_presets']
 }

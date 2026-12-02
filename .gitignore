@@ -38,4 +38,5 @@ logs/telegram_forwarder.log
 web-ui/node_modules/
 web/dist/
 db/.web_secret
+db/ai_providers.json
 *.tsbuildinfo

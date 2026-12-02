@@ -5,6 +5,7 @@ import {
   ExternalLink,
   FlaskConical,
   GitFork,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -16,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from './api'
+import { AIProvidersView } from './components/AIProvidersView'
 import { AuditLogsView } from './components/AuditLogsView'
 import { AuthView } from './components/AuthView'
 import { ChatsView } from './components/ChatsView'
@@ -27,15 +29,24 @@ import { SettingsView } from './components/SettingsView'
 import { SystemView } from './components/SystemView'
 import type { AuthStatus, ChatItem, MetaData, OverviewData, RuleSummary } from './types'
 
-type PageKey = 'overview' | 'rules' | 'audit' | 'sandbox' | 'chats' | 'system' | 'settings'
+type PageKey =
+  | 'overview'
+  | 'rules'
+  | 'audit'
+  | 'sandbox'
+  | 'ai_providers'
+  | 'chats'
+  | 'system'
+  | 'settings'
 
 const PAGE_LABELS: Record<PageKey, string> = {
   overview: '运行概览',
   rules: '转发规则',
   audit: 'AI 审查日志',
   sandbox: '规则沙盒',
+  ai_providers: 'AI 渠道与认证',
   chats: '聊天管理',
-  system: 'AI 与监控',
+  system: '系统与日志',
   settings: '备份与安全',
 }
 
@@ -124,6 +135,7 @@ export default function App() {
   }
 
   const pendingReviews = overview?.audit?.pending_review || 0
+  const configuredAIProviders = (overview?.ai_providers || []).filter((p) => p.configured).length
   const sessionReady = Boolean(
     overview?.sessions?.user_session?.exists || overview?.sessions?.bot_session?.exists,
   )
@@ -151,8 +163,15 @@ export default function App() {
       badgeCls: 'bg-violet-600 text-white',
     },
     { key: 'sandbox', label: '规则沙盒', icon: FlaskConical },
+    {
+      key: 'ai_providers',
+      label: 'AI 渠道与认证',
+      icon: KeyRound,
+      badge: configuredAIProviders > 0 ? configuredAIProviders : undefined,
+      badgeCls: 'bg-emerald-50 text-emerald-700',
+    },
     { key: 'chats', label: '聊天管理', icon: MessageSquare },
-    { key: 'system', label: 'AI 与监控', icon: Activity },
+    { key: 'system', label: '系统与日志', icon: Activity },
     { key: 'settings', label: '备份与安全', icon: Shield },
   ]
 
@@ -277,6 +296,15 @@ export default function App() {
 
           <div className="flex items-center gap-2.5">
             <button
+              onClick={() => navigate('ai_providers')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 transition"
+              title="管理各家 AI API 与 OpenAI OAuth 登录"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+              AI 渠道 {configuredAIProviders}
+            </button>
+
+            <button
               onClick={() => navigate('system')}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition ${
                 sessionReady
@@ -386,6 +414,7 @@ export default function App() {
               onGoRules={() => navigate('rules')}
               onGoAudit={openAuditWithFilter}
               onGoSandbox={() => navigate('sandbox')}
+              onGoAIProviders={() => navigate('ai_providers')}
               onGoSystem={() => navigate('system')}
               onCreateRule={openCreateFromAnywhere}
             />
@@ -434,11 +463,17 @@ export default function App() {
             />
           )}
 
+          {page === 'ai_providers' && (
+            <AIProvidersView onRefreshWorkspace={loadWorkspaceData} notify={notify} />
+          )}
+
           {page === 'chats' && (
             <ChatsView chats={chats} onRefresh={loadWorkspaceData} notify={notify} />
           )}
 
-          {page === 'system' && <SystemView notify={notify} />}
+          {page === 'system' && (
+            <SystemView onGoAIProviders={() => navigate('ai_providers')} notify={notify} />
+          )}
 
           {page === 'settings' && (
             <SettingsView

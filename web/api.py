@@ -3,10 +3,12 @@ import logging
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import httpx
 import jwt
 import pytz
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -16,6 +18,26 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from ai.openai_oauth import (
+    clear_oauth_tokens,
+    exchange_pkce_callback,
+    get_oauth_status,
+    get_valid_oauth_credentials,
+    import_oauth_credentials,
+    poll_device_auth,
+    refresh_oauth_token,
+    start_device_auth,
+    start_pkce_auth,
+)
+from ai.provider_store import (
+    create_custom_provider,
+    delete_custom_provider,
+    get_effective_default_model,
+    get_effective_provider_config,
+    list_all_providers_public,
+    set_default_model,
+    update_provider_config,
+)
 from enums.enums import AddMode, ForwardMode, HandleMode, MessageMode, PreviewMode
 from filters.ai_moderation_filter import (
     MODERATION_CATEGORY_LABELS,
@@ -348,27 +370,7 @@ def _get_session_status() -> Dict[str, Any]:
 
 
 def _get_provider_status() -> List[Dict[str, Any]]:
-    providers = [
-        ("OpenAI", "OPENAI_API_KEY", "OPENAI_API_BASE"),
-        ("Gemini", "GEMINI_API_KEY", "GEMINI_API_BASE"),
-        ("Claude", "CLAUDE_API_KEY", "CLAUDE_API_BASE"),
-        ("DeepSeek", "DEEPSEEK_API_KEY", "DEEPSEEK_API_BASE"),
-        ("Qwen", "QWEN_API_KEY", "QWEN_API_BASE"),
-        ("Grok", "GROK_API_KEY", "GROK_API_BASE"),
-    ]
-    out = []
-    for name, key_env, base_env in providers:
-        val = (os.getenv(key_env) or "").strip()
-        configured = bool(val) and not val.lower().startswith("your_")
-        out.append(
-            {
-                "name": name,
-                "env_key": key_env,
-                "configured": configured,
-                "custom_base": bool((os.getenv(base_env) or "").strip()),
-            }
-        )
-    return out
+    return list_all_providers_public()
 
 
 PROMPT_PRESETS = {
@@ -558,6 +560,66 @@ class AuditDecisionRequest(BaseModel):
 
 class AIModelsConfigUpdate(BaseModel):
     models_by_provider: Dict[str, List[str]]
+
+
+class DefaultModelUpdateRequest(BaseModel):
+    default_model: str = Field(..., min_length=1)
+
+
+class AIProviderUpdateRequest(BaseModel):
+    api_key: Optional[str] = None
+    clear_api_key: bool = False
+    base_url: Optional[str] = None
+    auth_mode: Optional[str] = None
+    enabled: Optional[bool] = None
+    extra_headers: Optional[Dict[str, str]] = None
+    name: Optional[str] = None
+    description: Optional[str] = None
+
+
+class AICustomProviderCreate(BaseModel):
+    id: str = Field(..., min_length=2, max_length=40)
+    name: str = Field(..., min_length=1, max_length=80)
+    base_url: str = Field(..., min_length=1)
+    api_key: str = ""
+    protocol: str = "openai_compatible"
+    description: str = ""
+    models: List[str] = Field(default_factory=list)
+
+
+class AIProviderTestRequest(BaseModel):
+    model: Optional[str] = None
+
+
+class AIProviderFetchModelsRequest(BaseModel):
+    sync_to_catalog: bool = False
+
+
+class OpenAIPKCEStartRequest(BaseModel):
+    client_id: Optional[str] = None
+    redirect_uri: Optional[str] = None
+
+
+class OpenAIPKCEExchangeRequest(BaseModel):
+    callback_input: str = Field(..., min_length=1)
+    state: Optional[str] = None
+
+
+class OpenAIDeviceStartRequest(BaseModel):
+    client_id: Optional[str] = None
+
+
+class OpenAIDevicePollRequest(BaseModel):
+    device_auth_id: str = Field(..., min_length=1)
+    user_code: str = Field(..., min_length=1)
+    client_id: Optional[str] = None
+
+
+class OpenAIOAuthImportRequest(BaseModel):
+    raw_json: Optional[str] = None
+    access_token: Optional[str] = None
+    refresh_token: Optional[str] = None
+    account_id: Optional[str] = None
 
 
 # -------------------- Auth Endpoints --------------------
@@ -1553,13 +1615,312 @@ def clear_audit_logs(status_filter: Optional[str] = None, user: User = Depends(r
 @api_router.get("/ai-config")
 def get_ai_config(user: User = Depends(require_user)):
     return {
-        "default_model": DEFAULT_AI_MODEL,
+        "default_model": get_effective_default_model(),
         "default_ai_prompt": DEFAULT_AI_PROMPT,
         "default_summary_prompt": DEFAULT_SUMMARY_PROMPT,
         "providers": _get_provider_status(),
+        "openai_oauth": get_oauth_status(),
         "models_by_provider": load_ai_models("dict"),
         "prompt_presets": PROMPT_PRESETS,
     }
+
+
+@api_router.put("/ai-config/default-model")
+def update_default_model(payload: DefaultModelUpdateRequest, user: User = Depends(require_user)):
+    model = set_default_model(payload.default_model)
+    return {"success": True, "default_model": model}
+
+
+@api_router.put("/ai-config/providers/{provider_id}")
+def save_ai_provider_config(provider_id: str, payload: AIProviderUpdateRequest, user: User = Depends(require_user)):
+    try:
+        updated = update_provider_config(
+            provider_id=provider_id,
+            api_key=payload.api_key,
+            clear_api_key=payload.clear_api_key,
+            base_url=payload.base_url,
+            auth_mode=payload.auth_mode,
+            enabled=payload.enabled,
+            extra_headers=payload.extra_headers,
+            name=payload.name,
+            description=payload.description,
+        )
+        return {"success": True, "provider": updated}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api_router.post("/ai-config/providers", status_code=201)
+def add_custom_ai_provider(payload: AICustomProviderCreate, user: User = Depends(require_user)):
+    try:
+        created = create_custom_provider(
+            provider_id=payload.id,
+            name=payload.name,
+            base_url=payload.base_url,
+            api_key=payload.api_key,
+            protocol=payload.protocol,
+            description=payload.description,
+            models=payload.models,
+        )
+        return {"success": True, "provider": created, "models_by_provider": load_ai_models("dict")}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api_router.delete("/ai-config/providers/{provider_id}")
+def remove_custom_ai_provider(provider_id: str, user: User = Depends(require_user)):
+    try:
+        delete_custom_provider(provider_id)
+        return {"success": True}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api_router.post("/ai-config/providers/{provider_id}/test")
+async def test_ai_provider_connection(
+    provider_id: str,
+    payload: Optional[AIProviderTestRequest] = None,
+    user: User = Depends(require_user),
+):
+    cfg = get_effective_provider_config(provider_id)
+    started = time.perf_counter()
+
+    try:
+        # 1. OpenAI OAuth mode
+        if cfg["id"] == "openai_oauth" or cfg.get("auth_mode") == "oauth":
+            from ai.openai_oauth_provider import OpenAIOAuthProvider
+
+            test_model = (payload.model if payload and payload.model else None) or "gpt-5.3-codex"
+            oauth_provider = OpenAIOAuthProvider(default_model=test_model)
+            reply = await oauth_provider.process_message(
+                message="Reply with exactly: OK",
+                prompt="You are a health check responder. Reply with OK.",
+                model=test_model,
+            )
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            if reply.startswith("AI处理失败"):
+                return {"ok": False, "latency_ms": elapsed_ms, "message": reply}
+            return {
+                "ok": True,
+                "latency_ms": elapsed_ms,
+                "message": f"OpenAI OAuth 连通正常 ({test_model})，返回: {reply[:60]}",
+            }
+
+        api_key = (cfg.get("api_key") or "").strip()
+        if not api_key and not cfg.get("allow_empty_key"):
+            return {"ok": False, "latency_ms": 0, "message": "未配置 API Key，请先填写并保存"}
+
+        base_url = (cfg.get("base_url") or cfg.get("default_base_url") or "").strip().rstrip("/")
+        extra_headers = dict(cfg.get("extra_headers") or {})
+
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            # 2. Anthropic native protocol
+            if cfg.get("protocol") == "anthropic":
+                url = f"{base_url or 'https://api.anthropic.com'}/v1/models"
+                headers = {
+                    "x-api-key": api_key,
+                    "anthropic-version": "2023-06-01",
+                    **extra_headers,
+                }
+                resp = await client.get(url, headers=headers)
+            # 3. Gemini native SDK URL (when custom OpenAI base_url is not set)
+            elif cfg.get("protocol") == "gemini" and not cfg.get("base_url"):
+                url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+                resp = await client.get(url, headers=extra_headers)
+            # 4. OpenAI / OpenAI-compatible protocol
+            else:
+                if not base_url:
+                    return {"ok": False, "latency_ms": 0, "message": "请先填写有效的 API Base URL"}
+                url = f"{base_url}/models"
+                headers = {
+                    "Authorization": f"Bearer {api_key or 'ollama'}",
+                    **extra_headers,
+                }
+                resp = await client.get(url, headers=headers)
+
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        if resp.status_code < 400:
+            model_count = 0
+            try:
+                j = resp.json()
+                if isinstance(j.get("data"), list):
+                    model_count = len(j["data"])
+                elif isinstance(j.get("models"), list):
+                    model_count = len(j["models"])
+            except Exception:
+                pass
+            suffix = f"（检测到 {model_count} 个可用模型）" if model_count else ""
+            return {
+                "ok": True,
+                "latency_ms": elapsed_ms,
+                "status_code": resp.status_code,
+                "message": f"连接成功{suffix}",
+            }
+
+        return {
+            "ok": False,
+            "latency_ms": elapsed_ms,
+            "status_code": resp.status_code,
+            "message": f"接口返回 HTTP {resp.status_code}: {resp.text[:220]}",
+        }
+    except Exception as e:
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        return {"ok": False, "latency_ms": elapsed_ms, "message": f"连接失败: {e}"}
+
+
+@api_router.post("/ai-config/providers/{provider_id}/fetch-models")
+async def fetch_provider_remote_models(
+    provider_id: str,
+    payload: Optional[AIProviderFetchModelsRequest] = None,
+    user: User = Depends(require_user),
+):
+    cfg = get_effective_provider_config(provider_id)
+    if cfg["id"] == "openai_oauth":
+        models = list(cfg.get("default_models") or ["gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex-mini", "gpt-5.1", "gpt-5"])
+        return {"success": True, "models": models, "synced": False}
+
+    api_key = (cfg.get("api_key") or "").strip()
+    if not api_key and not cfg.get("allow_empty_key"):
+        raise HTTPException(status_code=400, detail="请先配置该服务商的 API Key")
+
+    base_url = (cfg.get("base_url") or cfg.get("default_base_url") or "").strip().rstrip("/")
+    extra_headers = dict(cfg.get("extra_headers") or {})
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            if cfg.get("protocol") == "anthropic":
+                resp = await client.get(
+                    f"{base_url or 'https://api.anthropic.com'}/v1/models",
+                    headers={"x-api-key": api_key, "anthropic-version": "2023-06-01", **extra_headers},
+                )
+            elif cfg.get("protocol") == "gemini" and not cfg.get("base_url"):
+                resp = await client.get(
+                    f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}",
+                    headers=extra_headers,
+                )
+            else:
+                if not base_url:
+                    raise HTTPException(status_code=400, detail="请先填写 Base URL")
+                resp = await client.get(
+                    f"{base_url}/models",
+                    headers={"Authorization": f"Bearer {api_key or 'ollama'}", **extra_headers},
+                )
+
+        if resp.status_code >= 400:
+            raise HTTPException(status_code=resp.status_code, detail=f"拉取模型列表失败: {resp.text[:200]}")
+
+        data = resp.json()
+        models: List[str] = []
+        if isinstance(data.get("data"), list):
+            for item in data["data"]:
+                mid = str(item.get("id") or "").strip()
+                if mid and mid not in models:
+                    models.append(mid)
+        elif isinstance(data.get("models"), list):
+            for item in data["models"]:
+                mid = str(item.get("name") or item.get("id") or "").strip()
+                if mid.startswith("models/"):
+                    mid = mid[len("models/"):]
+                if mid and mid not in models:
+                    models.append(mid)
+
+        models = sorted(models)[:200]
+        synced = False
+        if payload and payload.sync_to_catalog and models:
+            config_dir = Path("./config")
+            config_dir.mkdir(parents=True, exist_ok=True)
+            models_path = config_dir / "ai_models.json"
+            catalog = load_ai_models("dict")
+            catalog[provider_id] = models
+            models_path.write_text(json.dumps(catalog, ensure_ascii=False, indent=2), encoding="utf-8")
+            synced = True
+
+        return {"success": True, "models": models, "synced": synced}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"拉取模型失败: {e}")
+
+
+# -------------------- OpenAI OAuth 2.0 Endpoints --------------------
+
+@api_router.get("/ai-config/openai-oauth/status")
+def openai_oauth_status(user: User = Depends(require_user)):
+    return get_oauth_status()
+
+
+@api_router.post("/ai-config/openai-oauth/pkce/start")
+def openai_oauth_pkce_start(payload: Optional[OpenAIPKCEStartRequest] = None, user: User = Depends(require_user)):
+    return start_pkce_auth(
+        client_id=(payload.client_id if payload and payload.client_id else None) or "",
+        redirect_uri=(payload.redirect_uri if payload and payload.redirect_uri else None) or "",
+    )
+
+
+@api_router.post("/ai-config/openai-oauth/pkce/exchange")
+async def openai_oauth_pkce_exchange(payload: OpenAIPKCEExchangeRequest, user: User = Depends(require_user)):
+    try:
+        status = await exchange_pkce_callback(payload.callback_input, payload.state)
+        return {"success": True, "oauth": status}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"OAuth 换取 Token 失败: {e}")
+
+
+@api_router.post("/ai-config/openai-oauth/device/start")
+async def openai_oauth_device_start(payload: Optional[OpenAIDeviceStartRequest] = None, user: User = Depends(require_user)):
+    try:
+        return await start_device_auth(client_id=(payload.client_id if payload and payload.client_id else None) or "")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"发起设备码登录失败: {e}")
+
+
+@api_router.post("/ai-config/openai-oauth/device/poll")
+async def openai_oauth_device_poll(payload: OpenAIDevicePollRequest, user: User = Depends(require_user)):
+    try:
+        return await poll_device_auth(
+            device_auth_id=payload.device_auth_id,
+            user_code=payload.user_code,
+            client_id=payload.client_id or "",
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"设备码轮询异常: {e}")
+
+
+@api_router.post("/ai-config/openai-oauth/import")
+def openai_oauth_import(payload: OpenAIOAuthImportRequest, user: User = Depends(require_user)):
+    try:
+        status = import_oauth_credentials(
+            raw_json=payload.raw_json,
+            access_token=payload.access_token,
+            refresh_token=payload.refresh_token,
+            account_id=payload.account_id,
+        )
+        return {"success": True, "oauth": status}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api_router.post("/ai-config/openai-oauth/refresh")
+async def openai_oauth_refresh(user: User = Depends(require_user)):
+    try:
+        status = await refresh_oauth_token()
+        return {"success": True, "oauth": status}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"刷新 Token 失败: {e}")
+
+
+@api_router.post("/ai-config/openai-oauth/logout")
+def openai_oauth_logout(user: User = Depends(require_user)):
+    status = clear_oauth_tokens()
+    return {"success": True, "oauth": status}
 
 
 @api_router.put("/ai-config/models")

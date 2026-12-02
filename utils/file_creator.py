@@ -8,69 +8,99 @@ logger = logging.getLogger(__name__)
 AI_MODELS_CONFIG = {
     "openai": [
         "gpt-4o",
-        "chatgpt-4o-latest",
         "gpt-4o-mini",
-        "gpt-4-turbo",
-        "gpt-4-turbo-preview",
-        "gpt-4",
-        "gpt-3.5-turbo",
-        "gpt-3.5-turbo-instruct",
-        "o1",
-        "o1-mini",
-        "o1-preview",
-        "o3-mini"
+        "gpt-4.1",
+        "gpt-4.1-mini",
+        "gpt-4.1-nano",
+        "gpt-5",
+        "gpt-5-mini",
+        "o3-mini",
+        "o4-mini"
     ],
-    "gemini": [
-        'gemini-2.5-pro-exp-03-25',
-        "gemini-2.0-flash",
-        "gemini-2.0-flash-lite-preview-02-05",
-        "gemini-2.0-pro-exp-02-05",
-        "gemini-1.5-flash",
-        "gemini-1.5-flash-8b",
-        "gemini-1.5-pro"
-    ],
-    "grok": [
-        "grok-3-beta",
-        "grok-3-fast-beta",
-        "grok-3-mini-beta",
-        "grok-3-mini-fast-beta",
-        "grok-2-vision-1212",
-        "grok-2-image-1212",
-        "grok-2-latest"
-    ],
-    "deepseek": [
-        "deepseek-chat"
+    "openai_oauth": [
+        "gpt-5.3-codex",
+        "gpt-5.2-codex",
+        "gpt-5.1-codex-mini",
+        "gpt-5.1",
+        "gpt-5"
     ],
     "claude": [
+        "claude-sonnet-4-20250514",
         "claude-3-7-sonnet-latest",
         "claude-3-5-sonnet-latest",
         "claude-3-5-haiku-latest",
-        "claude-3-opus-latest",
-        "claude-3-sonnet-20240229",
-        "claude-3-haiku-20240307"
+        "claude-3-opus-latest"
+    ],
+    "gemini": [
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+        "gemini-1.5-pro"
+    ],
+    "deepseek": [
+        "deepseek-chat",
+        "deepseek-reasoner"
     ],
     "qwen": [
-        "qwq-plus",
-        "qwq-plus-latest",
-        "qwq-32b",
-        'qvq-max',
-        'qvq-max-latest',
-        'qwen-vl-max',
-        'qwen-vl-max-latest',
-        'qwen-vl-plus',
-        'qwen-vl-plus-latest',
-        'qwen-vl-ocr',
-        'qwen-vl-ocr-latest',
-        'qwen-omni-turbo',
-        'qwen-omni-turbo-latest',
-        'qwen-max',
-        'qwen-max-latest',
-        'qwen-plus',
-        'qwen-plus-latest',
+        "qwen-max",
+        "qwen-plus",
         "qwen-turbo",
-        "qwen-turbo-latest",
-        "qwen-long"
-    ]
+        "qwen-long",
+        "qwq-plus",
+        "qwen-vl-max"
+    ],
+    "grok": [
+        "grok-3",
+        "grok-3-mini",
+        "grok-3-beta",
+        "grok-3-fast-beta",
+        "grok-2-latest"
+    ],
+    "openrouter": [
+        "openai/gpt-4o-mini",
+        "anthropic/claude-sonnet-4",
+        "google/gemini-2.5-flash",
+        "deepseek/deepseek-chat-v3-0324",
+        "meta-llama/llama-4-maverick"
+    ],
+    "siliconflow": [
+        "deepseek-ai/DeepSeek-V3",
+        "deepseek-ai/DeepSeek-R1",
+        "Qwen/Qwen2.5-72B-Instruct",
+        "Qwen/Qwen2.5-7B-Instruct"
+    ],
+    "moonshot": [
+        "kimi-k2-0711-preview",
+        "moonshot-v1-8k",
+        "moonshot-v1-32k",
+        "moonshot-v1-128k"
+    ],
+    "zhipu": [
+        "glm-4-plus",
+        "glm-4-air",
+        "glm-4-flash",
+        "glm-z1-flash"
+    ],
+    "doubao": [
+        "doubao-1-5-pro-32k-250115",
+        "doubao-1-5-lite-32k-250115"
+    ],
+    "groq": [
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant",
+        "qwen-qwq-32b"
+    ],
+    "mistral": [
+        "mistral-large-latest",
+        "mistral-small-latest"
+    ],
+    "ollama": [
+        "qwen2.5:7b",
+        "llama3.2:latest",
+        "deepseek-r1:8b"
+    ],
+    "custom": []
 }
 
 # 汇总时间列表

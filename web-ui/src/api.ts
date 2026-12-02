@@ -1,11 +1,13 @@
 import type {
   AIConfigData,
+  AIProviderStatus,
   AuditLogItem,
   AuditSummary,
   AuthStatus,
   ChatItem,
   MediaTypesConfig,
   MetaData,
+  OpenAIOAuthStatus,
   OverviewData,
   PushConfigItem,
   RSSConfigData,
@@ -210,8 +212,116 @@ export const api = {
     return request<{ deleted: number }>(`/api/v1/logs${qs}`, { method: 'DELETE' })
   },
 
-  // AI Config & System
+  // AI Config, Providers & OpenAI OAuth
   getAIConfig: () => request<AIConfigData>('/api/v1/ai-config'),
+  updateDefaultModel: (default_model: string) =>
+    request<{ success: boolean; default_model: string }>('/api/v1/ai-config/default-model', {
+      method: 'PUT',
+      body: JSON.stringify({ default_model }),
+    }),
+  updateAIProvider: (
+    providerId: string,
+    payload: {
+      api_key?: string
+      clear_api_key?: boolean
+      base_url?: string
+      auth_mode?: string
+      enabled?: boolean
+      extra_headers?: Record<string, string>
+      name?: string
+      description?: string
+    },
+  ) =>
+    request<{ success: boolean; provider: AIProviderStatus }>(`/api/v1/ai-config/providers/${providerId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  createCustomProvider: (payload: {
+    id: string
+    name: string
+    base_url: string
+    api_key?: string
+    protocol?: string
+    description?: string
+    models?: string[]
+  }) =>
+    request<{ success: boolean; provider: AIProviderStatus; models_by_provider: Record<string, string[]> }>(
+      '/api/v1/ai-config/providers',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  deleteCustomProvider: (providerId: string) =>
+    request<{ success: boolean }>(`/api/v1/ai-config/providers/${providerId}`, { method: 'DELETE' }),
+  testAIProvider: (providerId: string, model?: string) =>
+    request<{ ok: boolean; latency_ms: number; status_code?: number; message: string }>(
+      `/api/v1/ai-config/providers/${providerId}/test`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ model }),
+      },
+    ),
+  fetchAIProviderModels: (providerId: string, sync_to_catalog = false) =>
+    request<{ success: boolean; models: string[]; synced: boolean }>(
+      `/api/v1/ai-config/providers/${providerId}/fetch-models`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ sync_to_catalog }),
+      },
+    ),
+  getOpenAIOAuthStatus: () => request<OpenAIOAuthStatus>('/api/v1/ai-config/openai-oauth/status'),
+  startOpenAIPKCE: (payload?: { client_id?: string; redirect_uri?: string }) =>
+    request<{ authorize_url: string; state: string; redirect_uri: string; expires_in: number }>(
+      '/api/v1/ai-config/openai-oauth/pkce/start',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      },
+    ),
+  exchangeOpenAIPKCE: (callback_input: string, state?: string) =>
+    request<{ success: boolean; oauth: OpenAIOAuthStatus }>('/api/v1/ai-config/openai-oauth/pkce/exchange', {
+      method: 'POST',
+      body: JSON.stringify({ callback_input, state }),
+    }),
+  startOpenAIDeviceAuth: (client_id?: string) =>
+    request<{
+      device_auth_id: string
+      user_code: string
+      verification_url: string
+      interval: number
+      expires_in: number
+      client_id: string
+    }>('/api/v1/ai-config/openai-oauth/device/start', {
+      method: 'POST',
+      body: JSON.stringify({ client_id }),
+    }),
+  pollOpenAIDeviceAuth: (device_auth_id: string, user_code: string, client_id?: string) =>
+    request<{ status: 'pending' | 'connected'; message?: string; oauth?: OpenAIOAuthStatus }>(
+      '/api/v1/ai-config/openai-oauth/device/poll',
+      {
+        method: 'POST',
+        body: JSON.stringify({ device_auth_id, user_code, client_id }),
+      },
+    ),
+  importOpenAIOAuth: (payload: {
+    raw_json?: string
+    access_token?: string
+    refresh_token?: string
+    account_id?: string
+  }) =>
+    request<{ success: boolean; oauth: OpenAIOAuthStatus }>('/api/v1/ai-config/openai-oauth/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  refreshOpenAIOAuth: () =>
+    request<{ success: boolean; oauth: OpenAIOAuthStatus }>('/api/v1/ai-config/openai-oauth/refresh', {
+      method: 'POST',
+    }),
+  logoutOpenAIOAuth: () =>
+    request<{ success: boolean; oauth: OpenAIOAuthStatus }>('/api/v1/ai-config/openai-oauth/logout', {
+      method: 'POST',
+    }),
   updateAIModels: (models_by_provider: Record<string, string[]>) =>
     request<{ success: boolean; models_by_provider: Record<string, string[]> }>('/api/v1/ai-config/models', {
       method: 'PUT',

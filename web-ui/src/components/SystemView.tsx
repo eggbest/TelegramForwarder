@@ -1,19 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
   Activity,
+  ArrowRight,
   CheckCircle2,
-  Cpu,
-  Plus,
+  KeyRound,
   RefreshCw,
-  Save,
   Terminal,
-  Trash2,
   XCircle,
 } from 'lucide-react'
 import { api } from '../api'
-import type { AIConfigData, SystemStatusData } from '../types'
+import type { SystemStatusData } from '../types'
 
 interface SystemViewProps {
+  onGoAIProviders: () => void
   notify: (msg: string, type?: 'success' | 'error') => void
 }
 
@@ -23,27 +22,18 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
-export const SystemView: React.FC<SystemViewProps> = ({ notify }) => {
+export const SystemView: React.FC<SystemViewProps> = ({ onGoAIProviders, notify }) => {
   const [status, setStatus] = useState<SystemStatusData | null>(null)
-  const [aiConfig, setAiConfig] = useState<AIConfigData | null>(null)
-  const [modelsMap, setModelsMap] = useState<Record<string, string[]>>({})
-  const [newProvider, setNewProvider] = useState('')
-  const [newModelInputs, setNewModelInputs] = useState<Record<string, string>>({})
-  const [savingModels, setSavingModels] = useState(false)
-
-  // Live logs
   const [logLines, setLogLines] = useState<string[]>([])
   const [logExists, setLogExists] = useState(false)
   const [logLevel, setLogLevel] = useState('')
   const [logQuery, setLogQuery] = useState('')
   const [loadingLogs, setLoadingLogs] = useState(false)
 
-  const loadAll = useCallback(async () => {
+  const loadStatus = useCallback(async () => {
     try {
-      const [st, ai] = await Promise.all([api.getSystemStatus(), api.getAIConfig()])
+      const st = await api.getSystemStatus()
       setStatus(st)
-      setAiConfig(ai)
-      setModelsMap(ai.models_by_provider || {})
     } catch (err) {
       notify(err instanceof Error ? err.message : '加载系统状态失败', 'error')
     }
@@ -53,267 +43,174 @@ export const SystemView: React.FC<SystemViewProps> = ({ notify }) => {
     setLoadingLogs(true)
     try {
       const res = await api.getSystemLogs({
-        lines: 160,
+        lines: 180,
         level: logLevel || undefined,
         q: logQuery.trim() || undefined,
       })
       setLogExists(res.exists)
-      setLogLines(res.lines)
+      setLogLines(res.lines || [])
     } catch (err) {
-      notify(err instanceof Error ? err.message : '加载日志失败', 'error')
+      notify(err instanceof Error ? err.message : '读取系统日志失败', 'error')
     } finally {
       setLoadingLogs(false)
     }
   }, [logLevel, logQuery, notify])
 
   useEffect(() => {
-    loadAll()
-  }, [loadAll])
+    loadStatus()
+  }, [loadStatus])
 
   useEffect(() => {
     loadLogs()
   }, [loadLogs])
 
-  const addModelToProvider = (provider: string) => {
-    const val = (newModelInputs[provider] || '').trim()
-    if (!val) return
-    setModelsMap((prev) => ({
-      ...prev,
-      [provider]: Array.from(new Set([...(prev[provider] || []), val])),
-    }))
-    setNewModelInputs((prev) => ({ ...prev, [provider]: '' }))
-  }
-
-  const removeModel = (provider: string, model: string) => {
-    setModelsMap((prev) => ({
-      ...prev,
-      [provider]: (prev[provider] || []).filter((m) => m !== model),
-    }))
-  }
-
-  const addProviderGroup = () => {
-    const p = newProvider.trim()
-    if (!p || modelsMap[p]) return
-    setModelsMap((prev) => ({ ...prev, [p]: [] }))
-    setNewProvider('')
-  }
-
-  const saveModels = async () => {
-    setSavingModels(true)
-    try {
-      await api.updateAIModels(modelsMap)
-      notify('AI 模型列表已写入 config/ai_models.json')
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '保存失败', 'error')
-    } finally {
-      setSavingModels(false)
-    }
-  }
+  const configuredProviders = (status?.providers || []).filter((p) => p.configured)
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold tracking-tight text-slate-900">AI 模型与系统监控</h2>
+          <h2 className="text-xl font-bold tracking-tight text-slate-900">系统监控与运行日志</h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            管理可选 AI 模型库、查看 Telegram Session 健康状态与实时运行日志
+            查看 Telegram Session 健康状态、系统运行参数与实时转发日志
           </p>
         </div>
         <button
           onClick={() => {
-            loadAll()
+            loadStatus()
             loadLogs()
           }}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-sm font-medium text-slate-700"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs sm:text-sm font-medium text-slate-700"
         >
           <RefreshCw className="w-4 h-4" />
-          刷新状态
+          刷新全部
         </button>
       </div>
 
-      {/* System Health Cards */}
+      {/* Status Row */}
       {status && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-2.5">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {/* Telegram Sessions */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <Activity className="w-4 h-4 text-sky-600" />
               Telegram 会话状态
             </div>
-            <div className="space-y-2 text-xs">
-              {[
-                { name: 'User Session', info: status.sessions.user_session },
-                { name: 'Bot Session', info: status.sessions.bot_session },
-              ].map((s) => (
-                <div key={s.name} className="flex items-center justify-between">
-                  <span className="text-slate-600">{s.name}</span>
-                  {s.info.exists ? (
-                    <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      就绪 ({formatBytes(s.info.size_bytes)})
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-amber-600 font-medium">
-                      <XCircle className="w-3.5 h-3.5" />
-                      未初始化
-                    </span>
-                  )}
+            {(
+              [
+                ['User Session', status.sessions.user_session],
+                ['Bot Session', status.sessions.bot_session],
+              ] as const
+            ).map(([title, s]) => (
+              <div
+                key={title}
+                className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs"
+              >
+                <div>
+                  <div className="font-semibold text-slate-800">{title}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {s.exists ? `${formatBytes(s.size_bytes)} · ${s.updated_at}` : '尚未生成 session 文件'}
+                  </div>
                 </div>
-              ))}
-            </div>
+                {s.exists ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-700 font-medium whitespace-nowrap">
+                    <CheckCircle2 className="w-4 h-4" />
+                    就绪
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-amber-600 font-medium whitespace-nowrap">
+                    <XCircle className="w-4 h-4" />
+                    未初始化
+                  </span>
+                )}
+              </div>
+            ))}
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-2.5">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <Cpu className="w-4 h-4 text-violet-600" />
-              AI 厂商凭据检测（.env）
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {status.providers.map((p) => (
-                <span
-                  key={p.name}
-                  className={`px-2 py-1 rounded-lg text-xs font-medium border ${
-                    p.configured
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : 'bg-slate-50 text-slate-400 border-slate-200'
-                  }`}
-                >
-                  {p.name} {p.configured ? '✓' : '未配置'}
+          {/* AI Providers Summary */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between space-y-3">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <KeyRound className="w-4 h-4 text-violet-600" />
+                  已接入 AI 服务商
+                </div>
+                <span className="text-xs font-semibold text-slate-600 tabular-nums">
+                  {configuredProviders.length} / {status.providers.length}
                 </span>
-              ))}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {configuredProviders.length === 0 ? (
+                  <p className="text-xs text-slate-400">尚未配置任何 AI API Key 或 OpenAI OAuth</p>
+                ) : (
+                  configuredProviders.map((p) => (
+                    <span
+                      key={p.id}
+                      className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium whitespace-nowrap"
+                    >
+                      {p.name}
+                    </span>
+                  ))
+                )}
+              </div>
             </div>
+
+            <button
+              onClick={onGoAIProviders}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium"
+            >
+              管理各家 API 与 OpenAI OAuth
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-2 text-xs">
-            <div className="text-sm font-semibold text-slate-900 mb-1">运行参数</div>
-            <div className="flex justify-between text-slate-600">
-              <span>版本 / 时区</span>
+          {/* Runtime Info */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-2.5 text-xs">
+            <div className="text-sm font-semibold text-slate-900 pb-1">运行参数与存储</div>
+            <div className="flex justify-between py-1 border-b border-slate-100">
+              <span className="text-slate-500">系统版本</span>
+              <span className="font-mono font-medium text-slate-800">v{status.version}</span>
+            </div>
+            <div className="flex justify-between py-1 border-b border-slate-100">
+              <span className="text-slate-500">系统时区</span>
+              <span className="font-medium text-slate-800">{status.timezone}</span>
+            </div>
+            <div className="flex justify-between py-1 border-b border-slate-100">
+              <span className="text-slate-500">RSS / UFB 模块</span>
               <span className="font-medium text-slate-800">
-                v{status.version} · {status.timezone}
+                RSS: {status.rss_enabled ? '开' : '关'} · UFB: {status.ufb_enabled ? '开' : '关'}
               </span>
             </div>
-            <div className="flex justify-between text-slate-600">
-              <span>默认 AI 模型</span>
-              <span className="font-medium text-slate-800">{aiConfig?.default_model || '-'}</span>
-            </div>
-            <div className="flex justify-between text-slate-600">
-              <span>数据库 / 日志体积</span>
+            <div className="flex justify-between py-1 border-b border-slate-100">
+              <span className="text-slate-500">SQLite 数据库</span>
               <span className="font-medium text-slate-800 tabular-nums">
-                {formatBytes(status.db_size_bytes)} / {formatBytes(status.log_size_bytes)}
+                {formatBytes(status.db_size_bytes)}
+              </span>
+            </div>
+            <div className="flex justify-between py-1">
+              <span className="text-slate-500">日志文件体积</span>
+              <span className="font-medium text-slate-800 tabular-nums">
+                {formatBytes(status.log_size_bytes)}
               </span>
             </div>
           </div>
         </div>
       )}
 
-      {/* AI Models Manager */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">AI 模型库管理（config/ai_models.json）</h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              自定义各厂商可选模型名称，保存后在规则编辑器的 AI 审查与改写下拉列表中即刻可用
-            </p>
-          </div>
-          <button
-            onClick={saveModels}
-            disabled={savingModels}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-medium transition"
-          >
-            <Save className="w-3.5 h-3.5" />
-            {savingModels ? '保存中...' : '保存模型配置'}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {Object.entries(modelsMap).map(([provider, models]) => (
-            <div key={provider} className="rounded-xl border border-slate-200 p-4 space-y-3 bg-slate-50/40">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-slate-800">{provider}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setModelsMap((prev) => {
-                      const next = { ...prev }
-                      delete next[provider]
-                      return next
-                    })
-                  }
-                  className="p-1 text-slate-400 hover:text-rose-600"
-                  title="移除厂商分组"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {models.map((m) => (
-                  <span
-                    key={m}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs text-slate-700"
-                  >
-                    {m}
-                    <button
-                      type="button"
-                      onClick={() => removeModel(provider, m)}
-                      className="text-slate-400 hover:text-rose-600"
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={newModelInputs[provider] || ''}
-                  onChange={(e) =>
-                    setNewModelInputs((prev) => ({ ...prev, [provider]: e.target.value }))
-                  }
-                  placeholder="新增模型 ID，如 gemini-2.5-flash"
-                  className="flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                />
-                <button
-                  type="button"
-                  onClick={() => addModelToProvider(provider)}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-white text-xs hover:bg-slate-700"
-                >
-                  添加
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="flex gap-2 max-w-sm pt-1">
-          <input
-            type="text"
-            value={newProvider}
-            onChange={(e) => setNewProvider(e.target.value)}
-            placeholder="新增厂商分组（如 openrouter）"
-            className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-xl"
-          />
-          <button
-            type="button"
-            onClick={addProviderGroup}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            添加分组
-          </button>
-        </div>
-      </div>
-
-      {/* Live System Log Tail */}
+      {/* Live Log Viewer */}
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Terminal className="w-4 h-4 text-slate-700" />
-            <h3 className="text-sm font-semibold text-slate-900">实时运行日志</h3>
+            <h3 className="text-sm font-semibold text-slate-900">
+              实时运行日志（logs/telegram_forwarder.log）
+            </h3>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={logLevel}
               onChange={(e) => setLogLevel(e.target.value)}
-              className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50"
+              className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
             >
               <option value="">全部级别</option>
               <option value="INFO">INFO</option>
@@ -325,37 +222,39 @@ export const SystemView: React.FC<SystemViewProps> = ({ notify }) => {
               value={logQuery}
               onChange={(e) => setLogQuery(e.target.value)}
               placeholder="过滤日志关键词..."
-              className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 w-44"
+              className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg w-44"
             />
             <button
               onClick={loadLogs}
               disabled={loadingLogs}
-              className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium"
             >
-              刷新日志
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingLogs ? 'animate-spin' : ''}`} />
+              刷新
             </button>
           </div>
         </div>
-        <div className="bg-slate-950 text-slate-200 p-4 font-mono text-xs leading-relaxed max-h-80 overflow-y-auto">
+
+        <div className="bg-slate-950 text-slate-200 p-4 font-mono text-xs leading-relaxed max-h-[420px] overflow-auto">
           {!logExists ? (
-            <div className="text-slate-500">尚未生成 logs/telegram_forwarder.log（Bot 运行后会自动写入）。</div>
+            <div className="text-slate-400 py-8 text-center">
+              当前尚未生成 logs/telegram_forwarder.log（转发主进程启动后将实时写入）。
+            </div>
           ) : logLines.length === 0 ? (
-            <div className="text-slate-500">当前过滤条件下无匹配日志行。</div>
+            <div className="text-slate-400 py-8 text-center">没有符合过滤条件的日志行</div>
           ) : (
-            logLines.map((line, i) => (
-              <div
-                key={i}
-                className={
-                  line.includes('ERROR')
-                    ? 'text-rose-400'
-                    : line.includes('WARNING')
-                      ? 'text-amber-300'
-                      : 'text-slate-300'
-                }
-              >
-                {line}
-              </div>
-            ))
+            logLines.map((line, i) => {
+              const cls = line.includes('ERROR')
+                ? 'text-rose-400'
+                : line.includes('WARNING')
+                  ? 'text-amber-300'
+                  : 'text-slate-200'
+              return (
+                <div key={i} className={`whitespace-pre-wrap break-all ${cls}`}>
+                  {line}
+                </div>
+              )
+            })
           )}
         </div>
       </div>
