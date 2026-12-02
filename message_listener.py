@@ -16,8 +16,42 @@ load_dotenv()
 # 获取logger
 logger = logging.getLogger(__name__)
 
+from collections import OrderedDict
+import time
+
 # 添加一个缓存来存储已处理的媒体组
 PROCESSED_GROUPS = set()
+
+# 原子去重缓存：避免 Telethon 实时推送、15 分钟 difference 补偿与主动频道轮询重复处理同一条消息
+_CLAIMED_MESSAGES: "OrderedDict[tuple, float]" = OrderedDict()
+_MAX_CLAIMED_MESSAGES = 5000
+
+
+def _prune_claimed_messages(now: float) -> None:
+    while len(_CLAIMED_MESSAGES) > _MAX_CLAIMED_MESSAGES:
+        _CLAIMED_MESSAGES.popitem(last=False)
+    cutoff = now - 86400
+    while _CLAIMED_MESSAGES:
+        k, ts = next(iter(_CLAIMED_MESSAGES.items()))
+        if ts < cutoff:
+            _CLAIMED_MESSAGES.popitem(last=False)
+        else:
+            break
+
+
+def is_message_claimed(chat_id: int, msg_id: int) -> bool:
+    return (int(chat_id), int(msg_id)) in _CLAIMED_MESSAGES
+
+
+def claim_message(chat_id: int, msg_id: int) -> bool:
+    """Atomically claim `(chat_id, msg_id)`. Returns False if already processed."""
+    key = (int(chat_id), int(msg_id))
+    now = time.time()
+    if key in _CLAIMED_MESSAGES:
+        return False
+    _CLAIMED_MESSAGES[key] = now
+    _prune_claimed_messages(now)
+    return True
 
 BOT_ID = None
 
@@ -107,6 +141,12 @@ async def handle_user_message(event, user_client, bot_client):
             # logger.info("提示词设置处理完成，返回")
             return
         # logger.info("提示词设置处理未完成，继续执行")
+
+    # 原子声明消息 ID，防止实时推送与主动轮询/difference 重复处理同一条消息
+    msg_id = getattr(getattr(event, "message", None), "id", None)
+    if msg_id is not None and not claim_message(chat_id, msg_id):
+        logger.debug(f"消息已处理过，跳过重复事件: chat_id={chat_id}, msg_id={msg_id}")
+        return
 
     # 检查是否是媒体组消息
     if event.message.grouped_id:

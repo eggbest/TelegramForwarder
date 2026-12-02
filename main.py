@@ -12,9 +12,18 @@ import multiprocessing
 from models.db_operations import DBOperations
 from scheduler.summary_scheduler import SummaryScheduler
 from scheduler.chat_updater import ChatUpdater
+from scheduler.channel_poller import ChannelPoller
 from handlers.bot_handler import send_welcome_message
 from rss.main import app as rss_app
 from utils.log_config import setup_logging
+
+# 调低 Telethon 频道无更新轮询超时（默认 900s = 15 分钟，易导致广播频道延迟 15~30 分钟）
+try:
+    import telethon._updates.messagebox as _telethon_mb
+    _no_updates_timeout = max(30, int(os.getenv("TELETHON_NO_UPDATES_TIMEOUT", "45")))
+    _telethon_mb.NO_UPDATES_TIMEOUT = _no_updates_timeout
+except Exception:
+    pass
 
 # 设置Docker日志的默认配置，如果docker-compose.yml中没有配置日志选项将使用这些值
 os.environ.setdefault('DOCKER_LOG_MAX_SIZE', '10m')
@@ -39,6 +48,7 @@ db_ops = None
 
 scheduler = None
 chat_updater = None
+channel_poller = None
 
 
 async def init_db_ops():
@@ -79,7 +89,7 @@ def run_rss_server(host: str, port: int):
 
 async def start_clients():
     # 初始化 DBOperations
-    global db_ops, scheduler, chat_updater
+    global db_ops, scheduler, chat_updater, channel_poller
     db_ops = await DBOperations.create()
 
     try:
@@ -87,6 +97,13 @@ async def start_clients():
         await user_client.start(phone=phone_number)
         me_user = await user_client.get_me()
         print(f'用户客户端已启动: {me_user.first_name} (@{me_user.username})')
+
+        # 预热对话列表与频道 pts 状态，避免 Telethon 冷启动漏收广播频道实时推送
+        try:
+            dialogs = await user_client.get_dialogs(limit=100)
+            logger.info(f"已预热 {len(dialogs)} 个对话/频道的实时更新状态")
+        except Exception as dlg_err:
+            logger.warning(f"预热对话列表失败（不影响运行）: {dlg_err}")
 
         # 启动机器人客户端
         await bot_client.start(bot_token=bot_token)
@@ -106,6 +123,10 @@ async def start_clients():
         # 创建并启动聊天信息更新器
         chat_updater = ChatUpdater(user_client)
         await chat_updater.start()
+
+        # 启动活跃频道低延迟轮询器（将广播频道延迟从 15~30 分钟降至 <= 15 秒）
+        channel_poller = ChannelPoller(user_client, bot_client)
+        await channel_poller.start()
 
         # 启动 Web 管理面板 / RSS 服务（默认开启 WEB_ENABLED=true）
         web_enabled = os.getenv('WEB_ENABLED', 'true').lower() == 'true'
@@ -147,6 +168,9 @@ async def start_clients():
         # 停止聊天信息更新器
         if chat_updater:
             chat_updater.stop()
+        # 停止活跃频道低延迟轮询器
+        if channel_poller:
+            channel_poller.stop()
         # 如果 RSS 服务在运行，停止它
         if 'rss_process' in locals() and rss_process.is_alive():
             rss_process.terminate()
