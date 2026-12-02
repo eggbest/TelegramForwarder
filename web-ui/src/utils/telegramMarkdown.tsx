@@ -353,12 +353,55 @@ function renderInlineTokens(text: string, keyPrefix: string, depth = 0): React.R
 }
 
 /**
+ * Normalize Telethon Markdown quirks where bold/italic/strikethrough spans include
+ * trailing/leading newlines (e.g. `**Heading\n**` or multi-line `**Line 1\nLine 2**`).
+ */
+export function normalizeTelegramMarkdown(text: string): string {
+  let out = (text || '').replace(/\r\n/g, '\n')
+
+  const wrapMultilineMarker = (input: string, marker: string, re: RegExp): string =>
+    input.replace(re, (_full, inner: string) => {
+      if (!inner || !inner.trim()) return ''
+      const leadingWs = inner.match(/^[\t \n]+/)?.[0] || ''
+      const trailingWs = inner.match(/[\t \n]+$/)?.[0] || ''
+      const core = inner.slice(leadingWs.length, inner.length - trailingWs.length)
+      if (!core) return leadingWs + trailingWs
+      const wrappedLines = core
+        .split('\n')
+        .map((line) => {
+          const t = line.trim()
+          if (!t) return line
+          const lPad = line.match(/^[ \t]*/)?.[0] || ''
+          const rPad = line.match(/[ \t]*$/)?.[0] || ''
+          return `${lPad}${marker}${t}${marker}${rPad}`
+        })
+        .join('\n')
+      return `${leadingWs}${wrappedLines}${trailingWs}`
+    })
+
+  // Apply outside fenced code blocks only
+  const parts = out.split(/(```[\s\S]*?```)/g)
+  out = parts
+    .map((part) => {
+      if (part.startsWith('```') && part.endsWith('```') && part.length >= 6) return part
+      let s = part
+      s = wrapMultilineMarker(s, '**', /\*\*([\s\S]+?)\*\*/g)
+      s = wrapMultilineMarker(s, '__', /(?<!\w)__([\s\S]+?)__(?!\w)/g)
+      s = wrapMultilineMarker(s, '~~', /~~([\s\S]+?)~~/g)
+      return s
+    })
+    .join('')
+
+  return out
+}
+
+/**
  * Render Telegram-flavored Markdown cleanly for timeline entries and the reading drawer.
  * Handles **bold**, __italic__, ~~strike~~, `code`, fenced ```blocks```, > blockquotes,
  * [label](url) links, and raw URLs with decoded UTF-8 paths.
  */
 export function renderTelegramMarkdown(text: string): React.ReactNode {
-  const normalized = (text || '').replace(/\r\n/g, '\n')
+  const normalized = normalizeTelegramMarkdown(text)
   const segments = normalized.split(/(```[\s\S]*?```)/g)
 
   return segments.map((seg, segIdx) => {

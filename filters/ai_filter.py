@@ -185,14 +185,12 @@ async def _ai_handle(message: str, rule, image_files=None) -> str:
         if not rule.is_ai:
             logger.info("AI处理未开启，返回原始消息")
             return message
-        # 先读取数据库，如果ai模型为空，则使用.env中的默认模型
-        if not rule.ai_model:
-            rule.ai_model = DEFAULT_AI_MODEL
-            logger.info(f"使用默认AI模型: {rule.ai_model}")
-        else:
-            logger.info(f"使用规则配置的AI模型: {rule.ai_model}")
-            
-        provider = await get_ai_provider(rule.ai_model)
+        # 先读取规则专属模型，如为空则读取 Web 面板全局默认模型（回退 .env DEFAULT_AI_MODEL）
+        from ai.provider_store import get_effective_default_model
+        effective_model = (rule.ai_model or "").strip() or get_effective_default_model()
+        logger.info(f"使用AI模型: {effective_model}")
+
+        provider = await get_ai_provider(effective_model)
         
         if not rule.ai_prompt:
             rule.ai_prompt = DEFAULT_AI_PROMPT
@@ -289,7 +287,7 @@ async def _ai_handle(message: str, rule, image_files=None) -> str:
         processed_text = await provider.process_message(
             message=message,
             prompt=prompt,
-            model=rule.ai_model,
+            model=effective_model,
             images=img_data if img_data else None
         )
         logger.info(f"AI处理完成: {processed_text}")

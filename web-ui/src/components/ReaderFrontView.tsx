@@ -20,6 +20,7 @@ import {
   Settings,
   Share2,
   Sparkles,
+  SunMoon,
   User as UserIcon,
   X,
 } from 'lucide-react'
@@ -34,7 +35,7 @@ import type {
 import { ArticleReaderDrawer } from './ArticleReaderDrawer'
 import { BrandLogo } from './BrandLogo'
 import { EmailAuthModal } from './EmailAuthModal'
-import { ShareSheetModal, type GalleryTheme, type ShareTarget } from './ShareSheetModal'
+import { ShareSheetModal, type ShareTarget } from './ShareSheetModal'
 import {
   extractPrimaryCitation,
   extractTelegraphUrl,
@@ -42,6 +43,7 @@ import {
   stripTelegramMarkdown,
   truncateTelegramMarkdown,
 } from '../utils/telegramMarkdown'
+import { useGalleryTheme } from '../utils/useGalleryTheme'
 
 interface ReaderFrontViewProps {
   auth: AuthStatus | null
@@ -56,7 +58,6 @@ interface ReaderFrontViewProps {
 export type ReaderTab = 'stream' | 'briefing' | 'bookmarks' | 'channels'
 
 const BOOKMARKS_KEY = 'tf_reader_bookmarks_v1'
-const THEME_KEY = 'tf_gallery_theme_v2'
 const COMFORT_KEY = 'tf_gallery_comfort_v1'
 
 const SEAL_TONES = [
@@ -214,15 +215,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   notify,
 }) => {
   const [tab, setTab] = useState<ReaderTab>(initialTab)
-  const [theme, setTheme] = useState<GalleryTheme>(() => {
-    try {
-      const saved = localStorage.getItem(THEME_KEY)
-      if (saved === 'porcelain' || saved === 'parchment' || saved === 'obsidian') return saved
-    } catch {
-      // ignore
-    }
-    return 'porcelain'
-  })
+  const { themePref, theme, setThemePref } = useGalleryTheme()
   const [comfortable, setComfortable] = useState<boolean>(() => {
     try {
       return localStorage.getItem(COMFORT_KEY) === '1'
@@ -285,14 +278,6 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   })
 
   const isDark = theme === 'obsidian'
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(THEME_KEY, theme)
-    } catch {
-      // ignore
-    }
-  }, [theme])
 
   useEffect(() => {
     try {
@@ -604,7 +589,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   const canGoOlder = dateIdx >= 0 && dateIdx < (briefingData?.dates?.length || 0) - 1
   const canGoNewer = dateIdx > 0
 
-  const themeSwatches: Array<{ id: GalleryTheme; label: string; color: string; ring: string }> = [
+  const themeSwatches: Array<{ id: 'porcelain' | 'parchment' | 'obsidian'; label: string; color: string; ring: string }> = [
     { id: 'porcelain', label: '纸白', color: '#f8f8f6', ring: '#c8c6be' },
     { id: 'parchment', label: '暖宣', color: '#eadfcd', ring: '#bfa98a' },
     { id: 'obsidian', label: '墨黑', color: '#17191e', ring: '#5c606d' },
@@ -1024,20 +1009,34 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               </span>
             </button>
 
-            {/* 3 Curated Material Swatches: 纸白 / 暖宣 / 墨黑 */}
+            {/* Auto Day/Night + 3 Curated Material Swatches: 自动 / 纸白 / 暖宣 / 墨黑 */}
             <div
               className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-full"
               style={{ backgroundColor: 'var(--g-subtle)' }}
               role="group"
-              aria-label="切换材质主题"
+              aria-label="切换材质与日夜主题"
             >
+              <button
+                type="button"
+                onClick={() => setThemePref('auto')}
+                title={`自动日夜模式（跟随系统或 19:00–07:00 自动切换，当前：${theme === 'obsidian' ? '夜间墨黑' : '日间纸白'}）`}
+                aria-label="自动日夜主题"
+                className="w-5 h-5 rounded-full flex items-center justify-center gallery-transition"
+                style={{
+                  backgroundColor: themePref === 'auto' ? 'var(--g-ink)' : 'transparent',
+                  color: themePref === 'auto' ? 'var(--g-paper)' : 'var(--g-muted)',
+                }}
+              >
+                <SunMoon className="w-3.5 h-3.5" />
+              </button>
+              <span className="w-px h-3" style={{ backgroundColor: 'var(--g-rule)' }} aria-hidden="true" />
               {themeSwatches.map((sw) => {
-                const active = theme === sw.id
+                const active = themePref === sw.id
                 return (
                   <button
                     key={sw.id}
                     type="button"
-                    onClick={() => setTheme(sw.id)}
+                    onClick={() => setThemePref(sw.id)}
                     title={`${sw.label}主题`}
                     aria-label={`${sw.label}主题`}
                     className="w-4 h-4 rounded-full gallery-transition"

@@ -1961,7 +1961,11 @@ async def test_rule_sandbox(rule_id: int, payload: RuleSandboxTestRequest, user:
             cats = parse_categories(getattr(rule, "ai_filter_categories", "ads,spam,nsfw,scam"))
             threshold = int(getattr(rule, "ai_filter_threshold", 70) or 70)
             ai_mode = getattr(rule, "ai_filter_mode", "block") or "block"
-            model_name = getattr(rule, "ai_filter_model", None) or rule.ai_model or DEFAULT_AI_MODEL
+            model_name = (
+                (getattr(rule, "ai_filter_model", None) or "").strip()
+                or (rule.ai_model or "").strip()
+                or get_effective_default_model()
+            )
             custom_prompt = getattr(rule, "ai_filter_prompt", "") or ""
             try:
                 ai_result = await evaluate_content_with_ai(

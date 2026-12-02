@@ -14,7 +14,7 @@ def build_provider_instance(provider_name: str, model: str = "") -> BaseAIProvid
         return OpenAIProvider()
     if pid == "openai_oauth":
         from .openai_oauth_provider import OpenAIOAuthProvider
-        return OpenAIOAuthProvider(default_model=model or "gpt-5.3-codex")
+        return OpenAIOAuthProvider(default_model=model or "gpt-5.1-codex")
     if pid == "gemini":
         from .gemini_provider import GeminiProvider
         return GeminiProvider()

@@ -90,6 +90,8 @@ async def evaluate_content_with_ai(
     prompt = build_moderation_prompt(categories, custom_prompt, threshold)
     provider = await get_ai_provider(resolved_model)
     raw = await provider.process_message(message=message_text, prompt=prompt, model=resolved_model)
+    if not raw or raw.startswith("AI处理失败"):
+        raise RuntimeError(raw or f"模型 {resolved_model} 返回空响应")
     result = parse_moderation_response(raw)
     result["model"] = resolved_model
     result["triggered"] = (not result["allow"]) or (result["score"] >= threshold)

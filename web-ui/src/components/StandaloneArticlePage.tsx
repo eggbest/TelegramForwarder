@@ -12,6 +12,7 @@ import {
   FileText,
   RefreshCw,
   Share2,
+  SunMoon,
 } from 'lucide-react'
 import { api } from '../api'
 import type { AuthStatus, StreamItem, TelegraphArticle } from '../types'
@@ -20,6 +21,7 @@ import {
   extractTelegraphUrl,
   renderTelegramMarkdown,
 } from '../utils/telegramMarkdown'
+import { useGalleryTheme } from '../utils/useGalleryTheme'
 import { BrandLogo } from './BrandLogo'
 import { ShareSheetModal, type GalleryTheme } from './ShareSheetModal'
 import {
@@ -35,7 +37,6 @@ interface StandaloneArticlePageProps {
   notify: (msg: string, type?: 'success' | 'error') => void
 }
 
-const THEME_KEY = 'tf_gallery_theme_v2'
 const COMFORT_KEY = 'tf_gallery_comfort_v1'
 const BOOKMARKS_KEY = 'tf_reader_bookmarks_v1'
 
@@ -51,15 +52,7 @@ export const StandaloneArticlePage: React.FC<StandaloneArticlePageProps> = ({
   onBackToHome,
   notify,
 }) => {
-  const [theme, setTheme] = useState<GalleryTheme>(() => {
-    try {
-      const saved = localStorage.getItem(THEME_KEY)
-      if (saved === 'porcelain' || saved === 'parchment' || saved === 'obsidian') return saved
-    } catch {
-      // ignore
-    }
-    return 'porcelain'
-  })
+  const { themePref, theme, setThemePref } = useGalleryTheme()
   const [comfortable, setComfortable] = useState<boolean>(() => {
     try {
       return localStorage.getItem(COMFORT_KEY) === '1'
@@ -85,14 +78,6 @@ export const StandaloneArticlePage: React.FC<StandaloneArticlePageProps> = ({
   const [lightbox, setLightbox] = useState<{ src: string; alt?: string } | null>(null)
   const [scrollProgress, setScrollProgress] = useState(0)
   const [showStickyTitle, setShowStickyTitle] = useState(false)
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(THEME_KEY, theme)
-    } catch {
-      // ignore
-    }
-  }, [theme])
 
   useEffect(() => {
     try {
@@ -364,15 +349,29 @@ export const StandaloneArticlePage: React.FC<StandaloneArticlePageProps> = ({
               className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-full"
               style={{ backgroundColor: 'var(--g-subtle)' }}
               role="group"
-              aria-label="切换纸张材质主题"
+              aria-label="切换材质与日夜主题"
             >
+              <button
+                type="button"
+                onClick={() => setThemePref('auto')}
+                title={`自动日夜模式（当前：${theme === 'obsidian' ? '夜间墨黑' : '日间纸白'}）`}
+                aria-label="自动日夜主题"
+                className="w-4.5 h-4.5 rounded-full flex items-center justify-center gallery-transition"
+                style={{
+                  backgroundColor: themePref === 'auto' ? 'var(--g-ink)' : 'transparent',
+                  color: themePref === 'auto' ? 'var(--g-paper)' : 'var(--g-muted)',
+                }}
+              >
+                <SunMoon className="w-3 h-3" />
+              </button>
+              <span className="w-px h-3" style={{ backgroundColor: 'var(--g-rule)' }} aria-hidden="true" />
               {THEME_SWATCHES.map((sw) => {
-                const active = theme === sw.id
+                const active = themePref === sw.id
                 return (
                   <button
                     key={sw.id}
                     type="button"
-                    onClick={() => setTheme(sw.id)}
+                    onClick={() => setThemePref(sw.id)}
                     title={`${sw.label}主题`}
                     aria-label={`${sw.label}主题`}
                     className="w-3.5 h-3.5 rounded-full gallery-transition"
