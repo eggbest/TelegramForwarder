@@ -71,6 +71,38 @@ function cleanUrlTrailingPunct(url: string): { url: string; trailing: string } {
   return { url: clean, trailing }
 }
 
+const TELEGRAPH_HOSTS = new Set(['telegra.ph', 'www.telegra.ph', 'graph.org', 'www.graph.org'])
+
+/**
+ * Extract the first Telegraph / Graph.org article URL from Telegram Markdown or raw text.
+ */
+export function extractTelegraphUrl(text: string): string | null {
+  const candidates: string[] = []
+  const mdRe = /\[[^\]]+\]\((https?:\/\/[^\s)]+)\)/g
+  let m: RegExpExecArray | null
+  while ((m = mdRe.exec(text || '')) !== null) {
+    candidates.push(m[1])
+  }
+  const rawRe = /https?:\/\/[^\s<>()[\]"']+/g
+  while ((m = rawRe.exec(text || '')) !== null) {
+    candidates.push(cleanUrlTrailingPunct(m[0]).url)
+  }
+
+  for (const raw of candidates) {
+    try {
+      const parsed = new URL(raw)
+      const host = parsed.hostname.toLowerCase()
+      const cleanPath = parsed.pathname.replace(/^\/+|\/+$/g, '')
+      if (TELEGRAPH_HOSTS.has(host) && cleanPath && !cleanPath.startsWith('file/')) {
+        return raw
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  return null
+}
+
 /**
  * Extract the best primary link citation from Telegram Markdown or raw URLs.
  * Prefers real article links over channel directory links (like t.me/rssmenu),

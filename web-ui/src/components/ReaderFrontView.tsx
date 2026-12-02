@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight,
   Bookmark,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -27,10 +28,12 @@ import type {
   PublicStreamResponse,
   StreamItem,
 } from '../types'
+import { ArticleReaderDrawer } from './ArticleReaderDrawer'
 import { BrandLogo } from './BrandLogo'
 import { ShareSheetModal, type GalleryTheme, type ShareTarget } from './ShareSheetModal'
 import {
   extractPrimaryCitation,
+  extractTelegraphUrl,
   renderTelegramMarkdown,
   stripTelegramMarkdown,
   truncateTelegramMarkdown,
@@ -613,6 +616,9 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     const saved = bookmarkSet.has(item.id)
     const revOpen = Boolean(revisionOpenIds[item.id])
     const primaryUrl = extractPrimaryCitation(item.content)
+    const hasTelegraph = Boolean(
+      extractTelegraphUrl(item.content) || extractTelegraphUrl(item.original_text || ''),
+    )
 
     return (
       <article
@@ -781,10 +787,15 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               <button
                 type="button"
                 onClick={() => openDrawer(item)}
-                className="inline-flex items-center gap-1.5 opacity-80 group-hover:opacity-100 hover:opacity-100 gallery-transition"
+                className="inline-flex items-center gap-1.5 font-medium opacity-90 group-hover:opacity-100 hover:opacity-100 gallery-transition"
+                style={{ color: hasTelegraph ? 'var(--g-accent)' : 'var(--g-muted)' }}
               >
-                <FileText className="w-3.5 h-3.5" />
-                <span>沉浸阅读</span>
+                {hasTelegraph ? (
+                  <BookOpen className="w-3.5 h-3.5" />
+                ) : (
+                  <FileText className="w-3.5 h-3.5" />
+                )}
+                <span>{hasTelegraph ? '阅读全文' : '沉浸阅读'}</span>
               </button>
               <button
                 type="button"
@@ -1899,124 +1910,18 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
         </div>
       )}
 
-      {/* ==================== IMMERSIVE READING DETAIL DRAWER ==================== */}
+      {/* ==================== IMMERSIVE READING & TELEGRAPH FULL-ARTICLE DRAWER ==================== */}
       {drawerItem && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/35 backdrop-blur-[2px]"
-          onClick={closeDrawer}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[560px] h-full overflow-y-auto px-6 sm:px-9 py-7 space-y-6 shadow-2xl"
-            style={{ backgroundColor: 'var(--g-paper)', color: 'var(--g-ink)' }}
-          >
-            <div
-              className="flex items-start justify-between gap-3 pb-4"
-              style={{ borderBottom: '1px solid var(--g-rule)' }}
-            >
-              <div className="min-w-0">
-                <div className="font-editorial text-[20px] font-semibold truncate">
-                  {drawerItem.source_channel}
-                </div>
-                <div className="text-[13px] tabular-nums mt-1" style={{ color: 'var(--g-muted)' }}>
-                  {drawerItem.created_display}
-                  {drawerItem.target_channel ? ` · 同步至 ${drawerItem.target_channel}` : ''}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={closeDrawer}
-                className="p-2 rounded-full gallery-transition"
-                style={{ backgroundColor: 'var(--g-subtle)', color: 'var(--g-muted)' }}
-                aria-label="关闭阅读抽屉"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {drawerItem.edited && (
-              <div
-                className="px-4 py-3 rounded-xl text-[13.5px] leading-relaxed"
-                style={{ backgroundColor: 'var(--g-subtle)', color: 'var(--g-muted)' }}
-              >
-                源频道消息已于{' '}
-                <span className="tabular-nums font-medium" style={{ color: 'var(--g-ink)' }}>
-                  {drawerItem.last_edited_at || '24 小时内'}
-                </span>{' '}
-                自动同步修订（累计 {drawerItem.edit_count} 次）。
-              </div>
-            )}
-
-            <div className="text-[16px] leading-[1.86] break-words">
-              {renderTelegramMarkdown(drawerItem.content)}
-            </div>
-
-            {drawerItem.original_text &&
-              drawerItem.original_text.trim() !== drawerItem.content.trim() && (
-                <div
-                  className="pt-5 space-y-2"
-                  style={{ borderTop: '1px solid var(--g-rule)' }}
-                >
-                  <div className="text-[13px] font-medium" style={{ color: 'var(--g-muted)' }}>
-                    原始消息原文
-                  </div>
-                  <div
-                    className="text-[14px] leading-[1.74] break-words"
-                    style={{ color: 'var(--g-muted)' }}
-                  >
-                    {renderTelegramMarkdown(drawerItem.original_text)}
-                  </div>
-                </div>
-              )}
-
-            <div
-              className="pt-4 flex flex-wrap items-center gap-5 text-[14px]"
-              style={{ borderTop: '1px solid var(--g-rule)' }}
-            >
-              <button
-                type="button"
-                onClick={() => toggleBookmark(drawerItem)}
-                className="inline-flex items-center gap-1.5 font-medium"
-                style={{ color: bookmarkSet.has(drawerItem.id) ? 'var(--g-accent)' : 'var(--g-ink)' }}
-              >
-                <Bookmark
-                  className={`w-4 h-4 ${bookmarkSet.has(drawerItem.id) ? 'fill-current' : ''}`}
-                />
-                {bookmarkSet.has(drawerItem.id) ? '已收藏' : '收藏'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShareTarget({ kind: 'post', item: drawerItem })}
-                className="inline-flex items-center gap-1.5 font-medium"
-                style={{ color: 'var(--g-accent)' }}
-              >
-                <Share2 className="w-4 h-4" />
-                分享卡片
-              </button>
-              <button
-                type="button"
-                onClick={() => copyContent(drawerItem.id, drawerItem.content)}
-                className="inline-flex items-center gap-1.5 font-medium"
-                style={{ color: 'var(--g-ink)' }}
-              >
-                <Copy className="w-4 h-4" />
-                复制全文
-              </button>
-              {drawerItem.source_link && (
-                <a
-                  href={drawerItem.source_link}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 font-medium hover:underline"
-                  style={{ color: 'var(--g-accent)' }}
-                >
-                  查看 Telegram 原帖
-                  <ArrowUpRight className="w-4 h-4" />
-                </a>
-              )}
-            </div>
-          </div>
-        </div>
+        <ArticleReaderDrawer
+          item={drawerItem}
+          saved={bookmarkSet.has(drawerItem.id)}
+          comfortable={comfortable}
+          onToggleComfortable={() => setComfortable((c) => !c)}
+          onToggleBookmark={toggleBookmark}
+          onShare={(it) => setShareTarget({ kind: 'post', item: it })}
+          onCopy={copyContent}
+          onClose={closeDrawer}
+        />
       )}
 
       {/* ==================== EDITORIAL SHARE SHEET MODAL ==================== */}

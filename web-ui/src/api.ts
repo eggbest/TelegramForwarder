@@ -22,6 +22,7 @@ import type {
   SiteSettings,
   StreamItem,
   SystemStatusData,
+  TelegraphArticle,
 } from './types'
 
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -371,6 +372,10 @@ export const api = {
   },
   getPublicStreamItem: (itemId: string) =>
     request<{ site: SiteSettings; item: StreamItem }>(`/api/v1/public/stream/${encodeURIComponent(itemId)}`),
+  getTelegraphArticle: (url: string, refresh = false) =>
+    request<{ article: TelegraphArticle }>(
+      `/api/v1/public/telegraph?url=${encodeURIComponent(url)}${refresh ? '&refresh=true' : ''}`,
+    ),
   getPublicBriefings: (date?: string) => {
     const qs = date ? `?date=${encodeURIComponent(date)}` : ''
     return request<PublicBriefingsResponse>(`/api/v1/public/briefings${qs}`)

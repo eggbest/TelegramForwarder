@@ -424,3 +424,26 @@ export interface PublicBriefingsResponse {
   current: DailyBriefingItem
   briefings: DailyBriefingItem[]
 }
+
+export type TelegraphNode =
+  | string
+  | {
+      tag: string
+      attrs?: Record<string, string>
+      children?: TelegraphNode[]
+    }
+
+export interface TelegraphArticle {
+  url: string
+  path: string
+  host: string
+  title: string
+  author_name: string
+  author_url: string
+  views: number
+  word_count: number
+  reading_minutes: number
+  content: TelegraphNode[]
+  plain_text: string
+  cached: boolean
+}

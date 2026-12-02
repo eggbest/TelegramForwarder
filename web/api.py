@@ -69,6 +69,7 @@ from utils.settings import (
     load_summary_times,
 )
 from version import VERSION
+from web.telegraph import fetch_signed_media, fetch_telegraph_article
 
 logger = logging.getLogger(__name__)
 
@@ -2838,6 +2839,41 @@ def get_public_stream_item(
         return {"site": site, "item": item}
     finally:
         session.close()
+
+
+@api_router.get("/public/telegraph")
+async def get_public_telegraph_article(
+    url: str,
+    refresh: bool = False,
+    user: Optional[User] = Depends(get_optional_user),
+):
+    _ensure_feed_access(user)
+    try:
+        article = await fetch_telegraph_article(url, secret_key=SECRET_KEY, refresh=refresh)
+        return {"article": article}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.warning(f"抓取 Telegraph 全文失败 ({url}): {e}")
+        raise HTTPException(status_code=502, detail="抓取 Telegraph 全文失败，请稍后重试或访问原文")
+
+
+@api_router.get("/public/telegraph/media")
+async def proxy_telegraph_media(u: str, sig: str):
+    try:
+        data, content_type = await fetch_signed_media(u, sig, secret_key=SECRET_KEY)
+        return Response(
+            content=data,
+            media_type=content_type,
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.debug(f"代理 Telegraph 图片失败: {e}")
+        raise HTTPException(status_code=502, detail="图片加载失败")
 
 
 def _serialize_briefing(row: DailyBriefing) -> Dict[str, Any]:
