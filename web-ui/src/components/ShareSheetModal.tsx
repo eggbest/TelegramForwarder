@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import type { DailyBriefingItem, StreamItem } from '../types'
 import { BrandLogo } from './BrandLogo'
+import { renderTelegramMarkdown, stripTelegramMarkdown } from '../utils/telegramMarkdown'
 
 export type GalleryTheme = 'porcelain' | 'parchment' | 'obsidian'
 
@@ -284,8 +285,11 @@ function renderShareCardCanvas(
   let briefingHighlights: Array<{ topic: string; summaryLines: string[]; channel: string }> = []
 
   if (target.kind === 'post') {
+    const cleanBody =
+      stripTelegramMarkdown(target.item.content, { dropLinkFooter: true }) ||
+      stripTelegramMarkdown(target.item.content)
     probe.font = `400 15.5px ${sansFont}`
-    postLines = wrapTextLines(probe, target.item.content, contentW, 18)
+    postLines = wrapTextLines(probe, cleanBody, contentW, 18)
     const headerH = 56
     const bodyLinesH = postLines.reduce((acc, l) => acc + (l === '' ? 12 : 26), 0)
     const footerH = 62
@@ -532,7 +536,10 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
 
   const shareHeadline = useMemo(() => {
     if (target.kind === 'post') {
-      const firstLine = (target.item.content || '').split(/\r?\n/)[0].trim()
+      const clean =
+        stripTelegramMarkdown(target.item.content, { dropLinkFooter: true }) ||
+        stripTelegramMarkdown(target.item.content)
+      const firstLine = clean.split(/\r?\n/).find((l) => l.trim())?.trim() || ''
       const snippet = firstLine.length > 72 ? `${firstLine.slice(0, 70)}…` : firstLine
       return `【${target.item.source_channel}】${snippet}`
     }
@@ -541,9 +548,12 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
 
   const formattedCopyText = useMemo(() => {
     if (target.kind === 'post') {
+      const clean =
+        stripTelegramMarkdown(target.item.content, { dropLinkFooter: true }) ||
+        stripTelegramMarkdown(target.item.content)
       return [
         `【${target.item.source_channel}】(${target.item.created_display})`,
-        target.item.content,
+        clean,
         '',
         `查看全文：${shareUrl}`,
       ].join('\n')
@@ -645,9 +655,16 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
   const handleNativeShare = async () => {
     if (typeof navigator.share !== 'function') return
     try {
+      const postPlain =
+        target.kind === 'post'
+          ? (
+              stripTelegramMarkdown(target.item.content, { dropLinkFooter: true }) ||
+              stripTelegramMarkdown(target.item.content)
+            ).slice(0, 220)
+          : target.briefing.lead || shareHeadline
       await navigator.share({
         title: shareHeadline,
-        text: target.kind === 'post' ? target.item.content.slice(0, 220) : target.briefing.lead || shareHeadline,
+        text: postPlain,
         url: shareUrl,
       })
     } catch {
@@ -776,13 +793,24 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                     </div>
 
                     <div
-                      className="pt-3.5 text-[14px] leading-[1.74] whitespace-pre-wrap break-words line-clamp-[10]"
+                      className="pt-3.5 text-[14px] leading-[1.74] break-words line-clamp-[10]"
                       style={{
                         borderTop: `1px solid ${previewPalette.border}`,
                         color: previewPalette.ink,
                       }}
                     >
-                      {target.item.content}
+                      {renderTelegramMarkdown(
+                        target.item.content
+                          .split(/\r?\n/)
+                          .filter((line) => {
+                            const stripped = line
+                              .replace(/\[[^\]]+\]\(https?:\/\/[^\s)]+\)/g, '')
+                              .replace(/[|｜·•/\-\s]/g, '')
+                            return !line.trim() || stripped.length > 0
+                          })
+                          .join('\n')
+                          .trim() || target.item.content,
+                      )}
                     </div>
 
                     <div

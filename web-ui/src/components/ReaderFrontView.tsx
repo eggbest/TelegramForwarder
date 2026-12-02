@@ -29,6 +29,12 @@ import type {
 } from '../types'
 import { BrandLogo } from './BrandLogo'
 import { ShareSheetModal, type GalleryTheme, type ShareTarget } from './ShareSheetModal'
+import {
+  extractPrimaryCitation,
+  renderTelegramMarkdown,
+  stripTelegramMarkdown,
+  truncateTelegramMarkdown,
+} from '../utils/telegramMarkdown'
 
 interface ReaderFrontViewProps {
   isAdmin: boolean
@@ -111,69 +117,6 @@ function formatTopImprint(): string {
   return `${m}月${d}日 · ${weekdays[now.getDay()]}`
 }
 
-function extractPrimaryUrl(text: string): { url: string; host: string; path: string } | null {
-  const match = (text || '').match(/https?:\/\/[^\s<>()[\]"']+/)
-  if (!match) return null
-  try {
-    const parsed = new URL(match[0])
-    const host = parsed.hostname.replace(/^www\./, '')
-    const path = `${parsed.pathname}${parsed.search}`.replace(/\/$/, '')
-    return {
-      url: match[0],
-      host,
-      path: path && path !== '/' ? (path.length > 42 ? `${path.slice(0, 40)}…` : path) : '',
-    }
-  } catch {
-    return null
-  }
-}
-
-function renderInlineLinks(text: string): React.ReactNode[] {
-  const urlRe = /(https?:\/\/[^\s<>()[\]"']+)/g
-  const segments = text.split(urlRe)
-  return segments.map((seg, i) => {
-    if (seg.startsWith('http://') || seg.startsWith('https://')) {
-      let label = seg
-      try {
-        const u = new URL(seg)
-        const host = u.hostname.replace(/^www\./, '')
-        const p = u.pathname.replace(/\/$/, '')
-        label = p && p !== '/' ? `${host}${p.length > 26 ? `${p.slice(0, 24)}…` : p}` : host
-      } catch {
-        label = seg.length > 44 ? `${seg.slice(0, 40)}…` : seg
-      }
-      return (
-        <a
-          key={i}
-          href={seg}
-          target="_blank"
-          rel="noreferrer"
-          onClick={(e) => e.stopPropagation()}
-          className="underline decoration-1 underline-offset-[3px] hover:opacity-75 break-all gallery-transition"
-          style={{ color: 'var(--g-accent)' }}
-        >
-          {label}
-        </a>
-      )
-    }
-    return <React.Fragment key={i}>{seg}</React.Fragment>
-  })
-}
-
-function renderBoldAndLinks(text: string): React.ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g)
-  return parts.map((part, idx) => {
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return (
-        <strong key={idx} className="font-semibold" style={{ color: 'var(--g-ink)' }}>
-          {part.slice(2, -2)}
-        </strong>
-      )
-    }
-    return <React.Fragment key={idx}>{renderInlineLinks(part)}</React.Fragment>
-  })
-}
-
 const BriefingMarkdown: React.FC<{ content: string; comfortable?: boolean }> = ({
   content,
   comfortable = false,
@@ -235,7 +178,7 @@ const BriefingMarkdown: React.FC<{ content: string; comfortable?: boolean }> = (
             <ul key={i} className="space-y-3 pl-4">
               {b.items.map((item, j) => (
                 <li key={j} className="list-disc pl-1.5" style={{ color: 'var(--g-ink)' }}>
-                  {renderBoldAndLinks(item)}
+                  {renderTelegramMarkdown(item)}
                 </li>
               ))}
             </ul>
@@ -243,7 +186,7 @@ const BriefingMarkdown: React.FC<{ content: string; comfortable?: boolean }> = (
         }
         return (
           <p key={i} className="max-w-[65ch]">
-            {renderBoldAndLinks(b.text || '')}
+            {renderTelegramMarkdown(b.text || '')}
           </p>
         )
       })}
@@ -663,12 +606,13 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   // ==================== SINGLE EDITORIAL TIMELINE ENTRY ====================
   const renderTimelineEntry = (item: StreamItem, isLastInGroup: boolean) => {
     const seal = hashSeal(item.source_channel)
-    const isLong = item.content.length > 360
+    const truncatedPreview = truncateTelegramMarkdown(item.content, 340)
+    const isLong = truncatedPreview.truncated
     const expanded = Boolean(expandedIds[item.id])
-    const displayBody = isLong && !expanded ? `${item.content.slice(0, 340)}…` : item.content
+    const displayBody = isLong && !expanded ? truncatedPreview.content : item.content
     const saved = bookmarkSet.has(item.id)
     const revOpen = Boolean(revisionOpenIds[item.id])
-    const primaryUrl = extractPrimaryUrl(item.content)
+    const primaryUrl = extractPrimaryCitation(item.content)
 
     return (
       <article
@@ -777,12 +721,12 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
           {/* Editorial Body Prose */}
           <div
             onClick={() => openDrawer(item)}
-            className={`mt-3.5 whitespace-pre-wrap break-words max-w-[64ch] cursor-pointer ${
+            className={`mt-3.5 break-words max-w-[64ch] cursor-pointer ${
               comfortable ? 'text-[16px] leading-[1.85]' : 'text-[15px] leading-[1.76]'
             }`}
             style={{ color: 'var(--g-ink)' }}
           >
-            {renderInlineLinks(displayBody)}
+            {renderTelegramMarkdown(displayBody)}
           </div>
 
           {isLong && (
@@ -807,7 +751,15 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
             >
               <span className="flex items-center gap-2.5 min-w-0 text-[13px]">
                 <Globe className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--g-faint)' }} />
-                <span className="font-medium truncate" style={{ color: 'var(--g-ink)' }}>
+                {primaryUrl.label && (
+                  <span
+                    className="px-1.5 py-0.5 rounded text-[11px] font-medium shrink-0"
+                    style={{ backgroundColor: 'var(--g-paper)', color: 'var(--g-accent)' }}
+                  >
+                    {primaryUrl.label}
+                  </span>
+                )}
+                <span className="font-medium shrink-0" style={{ color: 'var(--g-ink)' }}>
                   {primaryUrl.host}
                 </span>
                 {primaryUrl.path && (
@@ -1937,7 +1889,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                       </span>
                     </div>
                     <p className="text-[13.5px] line-clamp-1 mt-0.5" style={{ color: 'var(--g-muted)' }}>
-                      {it.content}
+                      {stripTelegramMarkdown(it.content, { dropLinkFooter: true }) || stripTelegramMarkdown(it.content)}
                     </p>
                   </button>
                 ))}
@@ -1995,8 +1947,8 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
               </div>
             )}
 
-            <div className="text-[16px] leading-[1.86] whitespace-pre-wrap break-words">
-              {renderInlineLinks(drawerItem.content)}
+            <div className="text-[16px] leading-[1.86] break-words">
+              {renderTelegramMarkdown(drawerItem.content)}
             </div>
 
             {drawerItem.original_text &&
@@ -2009,10 +1961,10 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                     原始消息原文
                   </div>
                   <div
-                    className="text-[14px] leading-[1.74] whitespace-pre-wrap break-words"
+                    className="text-[14px] leading-[1.74] break-words"
                     style={{ color: 'var(--g-muted)' }}
                   >
-                    {drawerItem.original_text}
+                    {renderTelegramMarkdown(drawerItem.original_text)}
                   </div>
                 </div>
               )}

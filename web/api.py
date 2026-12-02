@@ -2591,6 +2591,27 @@ def get_public_stream_item_by_id(session, item_id: str) -> Optional[Dict[str, An
     return None
 
 
+def _strip_markdown_for_preview(text: str) -> str:
+    """Remove Telegram Markdown markers and trailing link bars for clean OG/briefing previews."""
+    lines = (text or "").replace("\r\n", "\n").split("\n")
+    kept = []
+    for line in lines:
+        trimmed = line.strip()
+        if not trimmed:
+            continue
+        without_links = re.sub(r"\[[^\]]+\]\(https?://[^\s)]+\)", "", trimmed)
+        without_links = re.sub(r"[|｜·•/\-\s]+", "", without_links)
+        if without_links:
+            kept.append(trimmed)
+    cleaned = " ".join(kept) if kept else (text or "")
+    cleaned = re.sub(r"\[([^\]]+)\]\(https?://[^\s)]+\)", r"\1", cleaned)
+    cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
+    cleaned = re.sub(r"__([^_]+)__", r"\1", cleaned)
+    cleaned = re.sub(r"~~([^~]+)~~", r"\1", cleaned)
+    cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
+    return " ".join(cleaned.split()).strip()
+
+
 def get_public_og_metadata(
     post_id: Optional[str] = None,
     is_briefing: bool = False,
@@ -2612,7 +2633,7 @@ def get_public_og_metadata(
         if post_id:
             item = get_public_stream_item_by_id(session, post_id)
             if item:
-                single_line = " ".join(item["content"].split())
+                single_line = _strip_markdown_for_preview(item["content"])
                 excerpt = (single_line[:156] + "…") if len(single_line) > 156 else single_line
                 return {
                     "title": f"{item['source_channel']} · {site_title}",
@@ -2856,13 +2877,13 @@ def _build_heuristic_briefing(date_str: str, day_items: List[Dict[str, Any]]) ->
 
     for ch, posts in list(by_channel.items())[:8]:
         top_post = posts[0]
-        first_line = top_post["content"].splitlines()[0].strip()
-        snippet = (first_line[:92] + "…") if len(first_line) > 92 else first_line
+        clean_top = _strip_markdown_for_preview(top_post["content"])
+        snippet = (clean_top[:92] + "…") if len(clean_top) > 92 else clean_top
         highlights.append({"topic": ch, "summary": snippet, "channel": ch})
 
         bullet_lines = []
         for p in posts[:5]:
-            line = " ".join(p["content"].split())
+            line = _strip_markdown_for_preview(p["content"])
             bullet_lines.append(f"- {line[:180]}{'…' if len(line) > 180 else ''}")
         sections.append(f"### {ch}（{len(posts)} 条）\n" + "\n".join(bullet_lines))
 

@@ -1384,9 +1384,9 @@ export const RuleEditor: React.FC<RuleEditorProps> = ({
             <div className="flex items-center gap-2 border-b border-slate-100 pb-2.5">
               <CopyCheck className="w-4.5 h-4.5 text-indigo-600" />
               <div>
-                <h3 className="text-sm font-semibold text-slate-900">智能内容指纹去重（DedupFilter）</h3>
+                <h3 className="text-sm font-semibold text-slate-900">智能内容指纹与简繁去重（DedupFilter）</h3>
                 <p className="text-xs text-slate-500">
-                  对消息正文规范化并计算 SHA-256 指纹，在设定时间窗口内自动拦截重复推送与多源搬运
+                  自动提取文章主链接（兼容 BBC /simp 与 /trad、NYT /zh-hant 等同源简繁链接），并将正文统一转换为简体与相似度比对，重启后自动从历史库恢复去重窗口
                 </p>
               </div>
             </div>
