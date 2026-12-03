@@ -23,6 +23,7 @@ import {
 import {
   ARTICLE_MEM_CACHE,
   ImageLightbox,
+  PostMediaGallery,
   renderTelegraphNodeList,
 } from './TelegraphArticleRenderer'
 
@@ -62,7 +63,12 @@ export const ArticleReaderDrawer: React.FC<ArticleReaderDrawerProps> = ({
   const [copiedFull, setCopiedFull] = useState(false)
   const [readProgress, setReadProgress] = useState(0)
   const [showCompactTitle, setShowCompactTitle] = useState(false)
-  const [lightbox, setLightbox] = useState<{ src: string; alt?: string } | null>(null)
+  const [lightbox, setLightbox] = useState<{
+    src: string
+    alt?: string
+    gallery?: string[]
+    index?: number
+  } | null>(null)
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
 
@@ -433,13 +439,22 @@ export const ArticleReaderDrawer: React.FC<ArticleReaderDrawerProps> = ({
                   {item.target_channel ? ` · 同步至 ${item.target_channel}` : ''}
                 </div>
 
-                <div
-                  className={`break-words ${
-                    comfortable ? 'text-[17px] leading-[1.92]' : 'text-[16px] leading-[1.86]'
-                  }`}
-                >
-                  {renderTelegramMarkdown(item.content)}
-                </div>
+                {item.media_urls && item.media_urls.length > 0 && (
+                  <PostMediaGallery
+                    urls={item.media_urls}
+                    onZoom={(src, index, allUrls) => setLightbox({ src, gallery: allUrls, index })}
+                  />
+                )}
+
+                {item.content && (
+                  <div
+                    className={`break-words ${
+                      comfortable ? 'text-[17px] leading-[1.92]' : 'text-[16px] leading-[1.86]'
+                    }`}
+                  >
+                    {renderTelegramMarkdown(item.content)}
+                  </div>
+                )}
 
                 {item.original_text && item.original_text.trim() !== item.content.trim() && (
                   <div className="pt-5 space-y-2" style={{ borderTop: '1px solid var(--g-rule)' }}>
@@ -549,7 +564,13 @@ export const ArticleReaderDrawer: React.FC<ArticleReaderDrawerProps> = ({
       </div>
 
       {lightbox && (
-        <ImageLightbox src={lightbox.src} alt={lightbox.alt} onClose={() => setLightbox(null)} />
+        <ImageLightbox
+          src={lightbox.src}
+          alt={lightbox.alt}
+          gallery={lightbox.gallery}
+          initialIndex={lightbox.index}
+          onClose={() => setLightbox(null)}
+        />
       )}
     </div>
   )

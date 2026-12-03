@@ -3,6 +3,8 @@ import os
 from filters.base_filter import BaseFilter
 from enums.enums import PreviewMode
 from telethon.errors import FloodWaitError
+from utils.constants import TEMP_DIR
+from utils.r2_storage import is_r2_configured, upload_image_file
 
 logger = logging.getLogger(__name__)
 
@@ -131,9 +133,10 @@ class SenderFilter(BaseFilter):
         # 如果有可以发送的媒体，作为一个组发送
         files = []
         try:
+            os.makedirs(TEMP_DIR, exist_ok=True)
             for message in context.media_group_messages:
                 if message.media:
-                    file_path = await message.download_media(os.path.join(os.getcwd(), 'temp'))
+                    file_path = await message.download_media(TEMP_DIR)
                     if file_path:
                         files.append(file_path)
             
@@ -145,6 +148,9 @@ class SenderFilter(BaseFilter):
                 # 将当前下载的文件添加到列表中
                 context.media_files.extend(files)
                 logger.info(f'已将 {len(files)} 个下载的媒体文件路径保存到context.media_files')
+
+                # 上传图片到 Cloudflare R2（供前台信息流与沉浸阅读展示，不阻塞 Telegram 转发）
+                await self._archive_images_to_r2(context, files)
                 
                 # 添加发送者信息和消息文本
                 caption_text = context.sender_info + context.message_text
@@ -233,6 +239,8 @@ class SenderFilter(BaseFilter):
             context.media_files = []
         
         context.forwarded_messages = []
+        # 先将单条媒体中的图片备份到 Cloudflare R2（避免发送完后临时文件被立刻删除）
+        await self._archive_images_to_r2(context, context.media_files)
         # 发送媒体文件
         for file_path in context.media_files:
             try:
@@ -302,4 +310,20 @@ class SenderFilter(BaseFilter):
         if sent_msg:
             context.forwarded_messages = [sent_msg]
             context.final_sent_text = str(message_text)
+
+    async def _archive_images_to_r2(self, context, file_paths):
+        """Upload image attachments in `file_paths` to Cloudflare R2 and store CDN URLs on context."""
+        if not file_paths or not is_r2_configured():
+            return
+        if not hasattr(context, "uploaded_media_urls") or context.uploaded_media_urls is None:
+            context.uploaded_media_urls = []
+        seen = set(context.uploaded_media_urls)
+        for fp in file_paths:
+            try:
+                url = await upload_image_file(fp, prefix="tg")
+                if url and url not in seen:
+                    seen.add(url)
+                    context.uploaded_media_urls.append(url)
+            except Exception as exc:
+                logger.debug(f"上传媒体图片到 Cloudflare R2 跳过 ({fp}): {exc}")
         logger.info(f'{"带预览的" if link_preview else "无预览的"}文本消息已发送') 

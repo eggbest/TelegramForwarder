@@ -1,13 +1,47 @@
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, ForeignKey, Enum, UniqueConstraint, inspect, text
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, ForeignKey, Enum, UniqueConstraint, inspect, text, event
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship, sessionmaker
 from enums.enums import ForwardMode, PreviewMode, MessageMode, AddMode, HandleMode
 import logging
 import os
+import threading
 from dotenv import load_dotenv
 
 load_dotenv()
 Base = declarative_base()
+
+_DB_LOCK = threading.Lock()
+_ENGINE = None
+_SESSION_FACTORY = None
+
+
+def get_engine():
+    """获取进程级单例 SQLAlchemy Engine，并启用 SQLite WAL 与忙等待超时，防止并发锁库与句柄泄漏"""
+    global _ENGINE
+    if _ENGINE is not None:
+        return _ENGINE
+    with _DB_LOCK:
+        if _ENGINE is None:
+            os.makedirs('./db', exist_ok=True)
+            eng = create_engine(
+                'sqlite:///./db/forward.db',
+                connect_args={'timeout': 30, 'check_same_thread': False},
+                pool_pre_ping=True,
+            )
+
+            @event.listens_for(eng, 'connect')
+            def _configure_sqlite(dbapi_connection, _connection_record):
+                try:
+                    cursor = dbapi_connection.cursor()
+                    cursor.execute('PRAGMA journal_mode=WAL')
+                    cursor.execute('PRAGMA synchronous=NORMAL')
+                    cursor.execute('PRAGMA busy_timeout=30000')
+                    cursor.close()
+                except Exception:
+                    pass
+
+            _ENGINE = eng
+    return _ENGINE
 
 class Chat(Base):
     __tablename__ = 'chats'
@@ -310,6 +344,7 @@ class ForwardedMessageMapping(Base):
     target_message_id = Column(Integer, nullable=False)
     use_bot = Column(Boolean, default=True)
     is_media = Column(Boolean, default=False)
+    media_urls_json = Column(String, nullable=True)  # JSON array of Cloudflare R2 image URLs
     source_chat_name = Column(String, nullable=True)
     target_chat_name = Column(String, nullable=True)
     source_link = Column(String, nullable=True)
@@ -344,10 +379,12 @@ def migrate_db(engine):
     
     # 获取当前数据库中所有表
     existing_tables = inspector.get_table_names()
-    
-    # 连接数据库
-    connection = engine.connect()
-        
+    forward_rules_columns = (
+        {column['name'] for column in inspector.get_columns('forward_rules')}
+        if 'forward_rules' in existing_tables
+        else set()
+    )
+
     try:
         with engine.connect() as connection:
 
@@ -433,6 +470,14 @@ def migrate_db(engine):
             if 'daily_briefings' not in existing_tables:
                 logging.info("创建daily_briefings表...")
                 DailyBriefing.__table__.create(engine)
+
+            if 'email_verification_codes' not in existing_tables:
+                logging.info("创建email_verification_codes表...")
+                EmailVerificationCode.__table__.create(engine)
+
+            if 'user_bookmarks' not in existing_tables:
+                logging.info("创建user_bookmarks表...")
+                UserBookmark.__table__.create(engine)
                 
     except Exception as e:
         logging.error(f'迁移媒体类型数据时出错: {str(e)}')
@@ -507,6 +552,7 @@ def migrate_db(engine):
             if column not in forward_rules_columns:
                 try:
                     connection.execute(text(sql))
+                    connection.commit()
                     logging.info(f'已添加列: {column}')
                 except Exception as e:
                     logging.error(f'添加列 {column} 时出错: {str(e)}')
@@ -517,9 +563,21 @@ def migrate_db(engine):
             if column not in keyword_columns:
                 try:
                     connection.execute(text(sql))
+                    connection.commit()
                     logging.info(f'已添加列: {column}')
                 except Exception as e:
                     logging.error(f'添加列 {column} 时出错: {str(e)}')
+
+        # 迁移 forwarded_message_mappings 表新增 media_urls_json 列（存储 Cloudflare R2 图片列表）
+        if 'forwarded_message_mappings' in existing_tables:
+            mapping_columns = {col['name'] for col in inspector.get_columns('forwarded_message_mappings')}
+            if 'media_urls_json' not in mapping_columns:
+                try:
+                    connection.execute(text('ALTER TABLE forwarded_message_mappings ADD COLUMN media_urls_json VARCHAR'))
+                    connection.commit()
+                    logging.info('已为 forwarded_message_mappings 表添加列: media_urls_json')
+                except Exception as e:
+                    logging.error(f'为 forwarded_message_mappings 表添加列 media_urls_json 时出错: {str(e)}')
 
         # 迁移 users 表新增邮箱认证与角色列（兼容已有管理员账号）
         if 'users' in existing_tables:
@@ -612,9 +670,8 @@ def migrate_db(engine):
 
 def init_db():
     """初始化数据库"""
-    # 创建数据库文件夹
     os.makedirs('./db', exist_ok=True)
-    engine = create_engine('sqlite:///./db/forward.db')
+    engine = get_engine()
 
     # 首先创建所有表
     Base.metadata.create_all(engine)
@@ -624,11 +681,15 @@ def init_db():
 
     return engine
 
+
 def get_session():
-    """创建会话工厂"""
-    engine = create_engine('sqlite:///./db/forward.db')
-    Session = sessionmaker(bind=engine)
-    return Session()
+    """获取基于单例引擎的会话实例"""
+    global _SESSION_FACTORY
+    if _SESSION_FACTORY is None:
+        with _DB_LOCK:
+            if _SESSION_FACTORY is None:
+                _SESSION_FACTORY = sessionmaker(bind=get_engine())
+    return _SESSION_FACTORY()
 
 if __name__ == '__main__':
     logging.basicConfig(level=logging.INFO)

@@ -36,6 +36,7 @@ import { ArticleReaderDrawer } from './ArticleReaderDrawer'
 import { BrandLogo } from './BrandLogo'
 import { EmailAuthModal } from './EmailAuthModal'
 import { ShareSheetModal, type ShareTarget } from './ShareSheetModal'
+import { ImageLightbox, PostMediaGallery } from './TelegraphArticleRenderer'
 import {
   extractPrimaryCitation,
   extractTelegraphUrl,
@@ -266,6 +267,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [drawerItem, setDrawerItem] = useState<StreamItem | null>(null)
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null)
+  const [lightbox, setLightbox] = useState<{ src: string; gallery?: string[]; index?: number } | null>(null)
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [bookmarks, setBookmarks] = useState<StreamItem[]>(() => {
     try {
@@ -313,7 +315,8 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (shareTarget) setShareTarget(null)
+        if (lightbox) setLightbox(null)
+        else if (shareTarget) setShareTarget(null)
         else if (searchOpen) setSearchOpen(false)
         else if (drawerItem) closeDrawer()
         return
@@ -334,7 +337,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [searchOpen, drawerItem, shareTarget])
+  }, [lightbox, searchOpen, drawerItem, shareTarget])
 
   // Deep-link hydration: /?post=<id> opens that exact post in the Immersive Reading Drawer
   useEffect(() => {
@@ -773,15 +776,17 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
           )}
 
           {/* Editorial Body Prose */}
-          <div
-            onClick={() => openDrawer(item)}
-            className={`mt-3.5 break-words max-w-[64ch] cursor-pointer ${
-              comfortable ? 'text-[16px] leading-[1.85]' : 'text-[15px] leading-[1.76]'
-            }`}
-            style={{ color: 'var(--g-ink)' }}
-          >
-            {renderTelegramMarkdown(displayBody)}
-          </div>
+          {displayBody && (
+            <div
+              onClick={() => openDrawer(item)}
+              className={`mt-3.5 break-words max-w-[64ch] cursor-pointer ${
+                comfortable ? 'text-[16px] leading-[1.85]' : 'text-[15px] leading-[1.76]'
+              }`}
+              style={{ color: 'var(--g-ink)' }}
+            >
+              {renderTelegramMarkdown(displayBody)}
+            </div>
+          )}
 
           {isLong && (
             <button
@@ -792,6 +797,17 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
             >
               {expanded ? '收起正文' : '展开全文'}
             </button>
+          )}
+
+          {/* Attached Telegram Photos (Cloudflare R2 CDN) */}
+          {item.media_urls && item.media_urls.length > 0 && (
+            <div className="mt-3.5">
+              <PostMediaGallery
+                urls={item.media_urls}
+                compact
+                onZoom={(src, index, allUrls) => setLightbox({ src, gallery: allUrls, index })}
+              />
+            </div>
           )}
 
           {/* Extracted Editorial Link Citation */}
@@ -2054,6 +2070,15 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
           onOpenAdmin={onOpenAdmin}
           onClose={() => setAuthModalOpen(false)}
           notify={notify}
+        />
+      )}
+
+      {lightbox && (
+        <ImageLightbox
+          src={lightbox.src}
+          gallery={lightbox.gallery}
+          initialIndex={lightbox.index}
+          onClose={() => setLightbox(null)}
         />
       )}
     </div>

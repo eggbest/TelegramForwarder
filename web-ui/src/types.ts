@@ -398,6 +398,7 @@ export interface StreamItem {
   last_edited_at: string | null
   source_link: string
   is_media: boolean
+  media_urls?: string[]
   ai_category: string
   ai_score: number | null
   status: string

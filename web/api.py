@@ -66,6 +66,7 @@ from models.models import (
     get_session,
 )
 from utils.constants import DEFAULT_AI_MODEL, DEFAULT_AI_PROMPT, DEFAULT_SUMMARY_PROMPT, DEFAULT_TIMEZONE
+from utils.r2_storage import get_news_retention_days, get_r2_storage_info
 from utils.settings import (
     load_ai_models,
     load_delay_times,
@@ -2506,7 +2507,16 @@ def get_system_status(user: User = Depends(require_user)):
         "providers": _get_provider_status(),
         "db_size_bytes": db_path.stat().st_size if db_path.exists() else 0,
         "log_size_bytes": log_path.stat().st_size if log_path.exists() else 0,
+        "r2_storage": get_r2_storage_info(),
     }
+
+
+@api_router.post("/system/retention-cleanup")
+async def trigger_retention_cleanup(user: User = Depends(require_user)):
+    from scheduler.retention_scheduler import run_retention_cleanup_once
+
+    stats = await run_retention_cleanup_once()
+    return {"success": True, "stats": stats}
 
 
 @api_router.get("/system/logs")
@@ -3089,12 +3099,25 @@ def _utc_str_to_local_parts(utc_str: str) -> Dict[str, str]:
         }
 
 
+def _parse_media_urls(raw: Optional[str]) -> List[str]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [u.strip() for u in parsed if isinstance(u, str) and u.strip()]
+    except Exception:
+        pass
+    return []
+
+
 def _serialize_mapping_stream_item(
     m: ForwardedMessageMapping,
     linked_audit: Optional[AuditLog] = None,
 ) -> Optional[Dict[str, Any]]:
     content = (m.forwarded_text or m.original_text or "").strip()
-    if not content:
+    media_urls = _parse_media_urls(getattr(m, "media_urls_json", None))
+    if not content and not media_urls:
         return None
     t = _utc_str_to_local_parts(m.created_at)
     edit_t = _utc_str_to_local_parts(m.last_edited_at) if m.last_edited_at else None
@@ -3115,7 +3138,8 @@ def _serialize_mapping_stream_item(
         "edit_count": int(m.edit_count or 0),
         "last_edited_at": edit_t["display"] if edit_t else None,
         "source_link": m.source_link or "",
-        "is_media": bool(m.is_media),
+        "is_media": bool(media_urls or m.is_media),
+        "media_urls": media_urls,
         "ai_category": (linked_audit.ai_category or "") if linked_audit else "",
         "ai_score": linked_audit.ai_score if linked_audit else None,
         "status": linked_audit.status if linked_audit else "forwarded",
@@ -3145,6 +3169,7 @@ def _serialize_audit_stream_item(a: AuditLog) -> Optional[Dict[str, Any]]:
         "last_edited_at": None,
         "source_link": "",
         "is_media": False,
+        "media_urls": [],
         "ai_category": a.ai_category or "",
         "ai_score": a.ai_score,
         "status": a.status,
@@ -3230,9 +3255,11 @@ def get_public_og_metadata(
             if item:
                 single_line = _strip_markdown_for_preview(item["content"])
                 excerpt = (single_line[:156] + "…") if len(single_line) > 156 else single_line
+                first_img = (item.get("media_urls") or [""])[0]
                 return {
                     "title": f"{item['source_channel']} · {site_title}",
                     "description": excerpt or site_subtitle,
+                    "image": first_img,
                 }
         if is_briefing:
             q = session.query(DailyBriefing)
@@ -3268,20 +3295,28 @@ def get_public_og_metadata(
 
 
 def _collect_stream_entries(session) -> List[Dict[str, Any]]:
-    """Merge ForwardedMessageMapping and visible AuditLog rows into unified chronological stream items."""
+    """Merge ForwardedMessageMapping and visible AuditLog rows within the 6-month retention window."""
+    retention_days = get_news_retention_days()
+    cutoff_ts = int(time.time()) - retention_days * 86400
+    cutoff_str = (datetime.utcnow() - timedelta(days=retention_days)).strftime("%Y-%m-%d %H:%M:%S")
+
     mappings = (
         session.query(ForwardedMessageMapping)
+        .filter(ForwardedMessageMapping.created_ts >= cutoff_ts)
         .order_by(desc(ForwardedMessageMapping.id))
-        .limit(500)
+        .limit(3000)
         .all()
     )
     linked_audit_ids = {m.audit_log_id for m in mappings if m.audit_log_id}
 
     audit_rows = (
         session.query(AuditLog)
-        .filter(AuditLog.status.in_(("forwarded", "tagged_ai", "approved")))
+        .filter(
+            AuditLog.status.in_(("forwarded", "tagged_ai", "approved")),
+            AuditLog.created_at >= cutoff_str,
+        )
         .order_by(desc(AuditLog.id))
-        .limit(500)
+        .limit(3000)
         .all()
     )
     audit_by_id = {a.id: a for a in audit_rows}

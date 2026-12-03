@@ -114,6 +114,9 @@ class MediaFilter(BaseFilter):
                     
                     context.media_group_messages.append(message)
                     logger.info(f'找到媒体组消息: ID={message.id}, 类型={type(message.media).__name__ if message.media else "无媒体"}')
+            if context.media_group_messages:
+                context.media_group_messages.sort(key=lambda m: m.id)
+                context.has_real_media = True
         except Exception as e:
             logger.error(f'收集媒体组消息时出错: {str(e)}')
             context.errors.append(f"收集媒体组消息错误: {str(e)}")
@@ -173,6 +176,7 @@ class MediaFilter(BaseFilter):
 
         # 处理实际媒体
         if has_media:
+            context.has_real_media = True
             # 检查媒体类型是否被屏蔽
             if rule.enable_media_type_filter:
                 session = get_session()

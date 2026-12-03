@@ -21,6 +21,7 @@ if str(root_dir) not in sys.path:
 from rss.app.api.endpoints import feed
 from rss.app.routes.auth import router as auth_router
 from rss.app.routes.rss import router as rss_router
+from scheduler.retention_scheduler import retention_scheduler_loop
 from utils.log_config import setup_logging
 from web.api import api_router, daily_briefing_scheduler_loop, get_public_og_metadata
 
@@ -30,14 +31,17 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     briefing_task = asyncio.create_task(daily_briefing_scheduler_loop())
+    retention_task = asyncio.create_task(retention_scheduler_loop())
     try:
         yield
     finally:
-        briefing_task.cancel()
-        try:
-            await briefing_task
-        except asyncio.CancelledError:
-            pass
+        for task in (briefing_task, retention_task):
+            task.cancel()
+        for task in (briefing_task, retention_task):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(title="TelegramForwarder Web Panel", lifespan=lifespan)
@@ -82,7 +86,9 @@ def _render_spa_html(request: Request, is_briefing: bool = False, article_id: st
         origin = _public_origin(request)
         path_qs = request.url.path + (f"?{request.url.query}" if request.url.query else "")
         full_url = f"{origin}{path_qs}" if origin else str(request.url)
-        cover_url = f"{origin}/og-cover.png" if origin else "/og-cover.png"
+        default_cover = f"{origin}/og-cover.png" if origin else "/og-cover.png"
+        meta_image = str(meta.get("image") or "").strip()
+        cover_url = meta_image if meta_image.startswith(("http://", "https://")) else default_cover
 
         safe_title = html.escape(meta["title"], quote=True)
         safe_desc = html.escape(meta["description"], quote=True)
@@ -169,7 +175,11 @@ app.include_router(feed.router)
 
 @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
 async def serve_spa_fallback(full_path: str, request: Request):
-    if full_path.startswith(("api/", "rss/", "feed/", "docs", "openapi.json", "redoc")):
+    lower_full = full_path.lower().strip("/")
+    if lower_full.startswith(("api/", "rss/", "feed/", "docs", "openapi.json", "redoc")):
+        raise HTTPException(status_code=404, detail="Not found")
+    # Reject common vulnerability scanner probes cleanly instead of returning SPA 200 OK
+    if lower_full.endswith((".php", ".asp", ".aspx", ".jsp", ".cgi", ".env", ".sql", ".bak")):
         raise HTTPException(status_code=404, detail="Not found")
     candidate = WEB_DIST_DIR / full_path
     if candidate.is_file() and WEB_DIST_DIR in candidate.resolve().parents:

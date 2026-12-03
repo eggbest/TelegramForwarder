@@ -31,6 +31,10 @@ class MessageContext:
         
         # 记录处理过程中的媒体文件
         self.media_files = []
+        # 已上传至 Cloudflare R2 的公开图片 URL 列表（供网站前台与沉浸阅读展示）
+        self.uploaded_media_urls = []
+        # 标记是否包含真实媒体附件（区分纯网页链接预览）
+        self.has_real_media = False
         
         # 记录发送者信息
         self.sender_info = ''

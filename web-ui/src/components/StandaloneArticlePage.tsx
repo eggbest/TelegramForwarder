@@ -27,6 +27,7 @@ import { ShareSheetModal, type GalleryTheme } from './ShareSheetModal'
 import {
   ARTICLE_MEM_CACHE,
   ImageLightbox,
+  PostMediaGallery,
   renderTelegraphNodeList,
 } from './TelegraphArticleRenderer'
 
@@ -75,7 +76,12 @@ export const StandaloneArticlePage: React.FC<StandaloneArticlePageProps> = ({
   const [saved, setSaved] = useState(false)
   const [copied, setCopied] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
-  const [lightbox, setLightbox] = useState<{ src: string; alt?: string } | null>(null)
+  const [lightbox, setLightbox] = useState<{
+    src: string
+    alt?: string
+    gallery?: string[]
+    index?: number
+  } | null>(null)
   const [scrollProgress, setScrollProgress] = useState(0)
   const [showStickyTitle, setShowStickyTitle] = useState(false)
 
@@ -592,13 +598,22 @@ export const StandaloneArticlePage: React.FC<StandaloneArticlePageProps> = ({
                   </div>
                 </header>
 
-                <div
-                  className={`break-words ${
-                    comfortable ? 'text-[17.5px] leading-[1.96]' : 'text-[16px] leading-[1.88]'
-                  }`}
-                >
-                  {renderTelegramMarkdown(item.content)}
-                </div>
+                {item.media_urls && item.media_urls.length > 0 && (
+                  <PostMediaGallery
+                    urls={item.media_urls}
+                    onZoom={(src, index, allUrls) => setLightbox({ src, gallery: allUrls, index })}
+                  />
+                )}
+
+                {item.content && (
+                  <div
+                    className={`break-words ${
+                      comfortable ? 'text-[17.5px] leading-[1.96]' : 'text-[16px] leading-[1.88]'
+                    }`}
+                  >
+                    {renderTelegramMarkdown(item.content)}
+                  </div>
+                )}
               </>
             )}
 
@@ -685,7 +700,13 @@ export const StandaloneArticlePage: React.FC<StandaloneArticlePageProps> = ({
       </main>
 
       {lightbox && (
-        <ImageLightbox src={lightbox.src} alt={lightbox.alt} onClose={() => setLightbox(null)} />
+        <ImageLightbox
+          src={lightbox.src}
+          alt={lightbox.alt}
+          gallery={lightbox.gallery}
+          initialIndex={lightbox.index}
+          onClose={() => setLightbox(null)}
+        />
       )}
 
       {shareOpen && item && (

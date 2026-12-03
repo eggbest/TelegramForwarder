@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import json
@@ -11,7 +12,14 @@ from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
 import httpx
 from bs4 import BeautifulSoup, NavigableString, Tag
 
+from utils.r2_storage import detect_image_format, is_r2_configured, upload_image_bytes
+
 logger = logging.getLogger(__name__)
+
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
 
 ALLOWED_TELEGRAPH_HOSTS = {
     "telegra.ph": "https://api.telegra.ph",
@@ -98,7 +106,7 @@ def verify_media_signature(media_url: str, sig: str, secret_key: str) -> bool:
     return hmac.compare_digest(expected, sig.strip())
 
 
-def _build_proxied_media_url(raw_src: str, canonical_host: str, secret_key: str) -> Optional[str]:
+def _normalize_media_src(raw_src: str, canonical_host: str) -> Optional[str]:
     src = (raw_src or "").strip()
     if not src:
         return None
@@ -108,6 +116,20 @@ def _build_proxied_media_url(raw_src: str, canonical_host: str, secret_key: str)
         src = urljoin(f"https://{canonical_host}/", src)
     if not src.startswith(("http://", "https://")):
         return None
+    return src
+
+
+def _build_proxied_media_url(
+    raw_src: str,
+    canonical_host: str,
+    secret_key: str,
+    r2_media_map: Optional[Dict[str, str]] = None,
+) -> Optional[str]:
+    src = _normalize_media_src(raw_src, canonical_host)
+    if not src:
+        return None
+    if r2_media_map and src in r2_media_map:
+        return r2_media_map[src]
     sig = sign_media_url(src, secret_key)
     return f"/api/v1/public/telegraph/media?{urlencode({'u': src, 'sig': sig})}"
 
@@ -117,6 +139,7 @@ def _sanitize_nodes(
     canonical_host: str,
     secret_key: str,
     depth: int = 0,
+    r2_media_map: Optional[Dict[str, str]] = None,
 ) -> List[TelegraphNode]:
     if depth > 12 or not isinstance(nodes, list):
         return []
@@ -134,7 +157,13 @@ def _sanitize_nodes(
             continue
         if tag not in ALLOWED_TAGS:
             # Unwrap disallowed wrapper tags (e.g. div/span) by hoisting safe children
-            children = _sanitize_nodes(node.get("children"), canonical_host, secret_key, depth + 1)
+            children = _sanitize_nodes(
+                node.get("children"),
+                canonical_host,
+                secret_key,
+                depth + 1,
+                r2_media_map=r2_media_map,
+            )
             out.extend(children)
             continue
 
@@ -148,10 +177,12 @@ def _sanitize_nodes(
             if href.startswith(("http://", "https://")):
                 safe_attrs["href"] = href
         elif tag == "img":
+            raw_img_src = str(attrs_in.get("src") or attrs_in.get("data-src") or "")
             proxied = _build_proxied_media_url(
-                str(attrs_in.get("src") or ""),
+                raw_img_src,
                 canonical_host,
                 secret_key,
+                r2_media_map=r2_media_map,
             )
             if not proxied:
                 continue
@@ -164,7 +195,13 @@ def _sanitize_nodes(
         if safe_attrs:
             cleaned["attrs"] = safe_attrs
 
-        children = _sanitize_nodes(node.get("children"), canonical_host, secret_key, depth + 1)
+        children = _sanitize_nodes(
+            node.get("children"),
+            canonical_host,
+            secret_key,
+            depth + 1,
+            r2_media_map=r2_media_map,
+        )
         if children:
             cleaned["children"] = children
 
@@ -187,8 +224,8 @@ def _bs_element_to_node(el: Union[Tag, NavigableString]) -> Optional[TelegraphNo
     attrs: Dict[str, str] = {}
     if tag == "a" and el.get("href"):
         attrs["href"] = str(el.get("href"))
-    elif tag == "img" and el.get("src"):
-        attrs["src"] = str(el.get("src"))
+    elif tag == "img" and (el.get("src") or el.get("data-src")):
+        attrs["src"] = str(el.get("src") or el.get("data-src"))
         if el.get("alt"):
             attrs["alt"] = str(el.get("alt"))
     if attrs:
@@ -374,6 +411,110 @@ async def _fetch_raw_from_origin(
         }
 
 
+def _collect_raw_image_urls(nodes: Any, canonical_host: str, limit: int = 16) -> List[str]:
+    urls: List[str] = []
+    seen = set()
+
+    def _walk(items: Any, depth: int = 0) -> None:
+        if depth > 12 or not isinstance(items, list) or len(urls) >= limit:
+            return
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("tag") or "").lower() == "img":
+                attrs = item.get("attrs") if isinstance(item.get("attrs"), dict) else {}
+                normalized = _normalize_media_src(
+                    str(attrs.get("src") or attrs.get("data-src") or ""),
+                    canonical_host,
+                )
+                if normalized and normalized not in seen:
+                    seen.add(normalized)
+                    urls.append(normalized)
+                    if len(urls) >= limit:
+                        return
+            _walk(item.get("children"), depth + 1)
+
+    _walk(nodes)
+    return urls
+
+
+def _headers_for_image_url(media_url: str) -> Dict[str, str]:
+    headers = {
+        "User-Agent": BROWSER_UA,
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    }
+    try:
+        host = (urlsplit(media_url).hostname or "").lower()
+    except Exception:
+        host = ""
+    if host.endswith("zhimg.com"):
+        headers["Referer"] = "https://www.zhihu.com/"
+    elif host.endswith(("sinaimg.cn", "weibocdn.com")):
+        headers["Referer"] = "https://weibo.com/"
+    elif host.endswith(("qpic.cn", "qlogo.cn")):
+        headers["Referer"] = "https://mp.weixin.qq.com/"
+    elif host.endswith(("telegra.ph", "graph.org")):
+        headers["Referer"] = f"https://{host}/"
+    return headers
+
+
+async def _download_upstream_image(media_url: str, timeout: float = 12.0) -> Tuple[bytes, str]:
+    async with httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=True,
+        headers=_headers_for_image_url(media_url),
+    ) as client:
+        async with client.stream("GET", media_url) as resp:
+            if resp.status_code >= 400:
+                raise ValueError(f"上游图片返回 HTTP {resp.status_code}")
+            ct_hint = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+            chunks: List[bytes] = []
+            total = 0
+            async for chunk in resp.aiter_bytes(chunk_size=65536):
+                total += len(chunk)
+                if total > MAX_MEDIA_BYTES:
+                    raise ValueError("图片体积超过 10MB 限制")
+                chunks.append(chunk)
+            data = b"".join(chunks)
+            detected = detect_image_format(data, content_type_hint=ct_hint, filename_hint=urlsplit(media_url).path)
+            if not detected:
+                raise ValueError("上游资源并非有效图片格式")
+            return data, detected[0]
+
+
+async def _mirror_telegraph_images_to_r2(
+    image_urls: List[str],
+    existing_map: Optional[Dict[str, str]] = None,
+) -> Dict[str, str]:
+    r2_map: Dict[str, str] = dict(existing_map or {})
+    if not is_r2_configured() or not image_urls:
+        return r2_map
+
+    pending = [u for u in image_urls if u not in r2_map]
+    if not pending:
+        return r2_map
+
+    sem = asyncio.Semaphore(4)
+
+    async def _one(url: str) -> None:
+        async with sem:
+            try:
+                data, mime = await _download_upstream_image(url, timeout=8.0)
+                cdn_url = await upload_image_bytes(
+                    data,
+                    prefix="telegraph",
+                    content_type_hint=mime,
+                    stable_key_seed=url,
+                )
+                if cdn_url:
+                    r2_map[url] = cdn_url
+            except Exception as exc:
+                logger.debug(f"镜像 Telegraph 图片到 R2 跳过 ({url[:80]}): {exc}")
+
+    await asyncio.gather(*(_one(u) for u in pending), return_exceptions=True)
+    return r2_map
+
+
 async def fetch_telegraph_article(
     raw_url: str,
     secret_key: str,
@@ -393,11 +534,23 @@ async def fetch_telegraph_article(
         raw_payload = await _fetch_raw_from_origin(canonical_host, api_base, path)
         _save_cached_raw(canonical_host, path, raw_payload)
 
-    # Always re-sign image URLs with the active server secret (safe across restarts)
+    # Mirror Telegraph article images into Cloudflare R2 (auto-expires in 6 months via R2 Lifecycle)
+    r2_media_map: Dict[str, str] = dict(raw_payload.get("r2_media_map") or {}) if not refresh else {}
+    if is_r2_configured():
+        img_urls = _collect_raw_image_urls(raw_payload.get("content_raw") or [], canonical_host)
+        if img_urls and any(u not in r2_media_map for u in img_urls):
+            updated_map = await _mirror_telegraph_images_to_r2(img_urls, existing_map=r2_media_map)
+            if updated_map != r2_media_map:
+                r2_media_map = updated_map
+                raw_payload["r2_media_map"] = r2_media_map
+                _save_cached_raw(canonical_host, path, raw_payload)
+
+    # Always re-sign fallback image URLs with the active server secret (safe across restarts)
     sanitized_content = _sanitize_nodes(
         raw_payload.get("content_raw") or [],
         canonical_host,
         secret_key,
+        r2_media_map=r2_media_map,
     )
     plain_body = _extract_plain_text(sanitized_content)
     title = str(raw_payload.get("title") or "").strip()
@@ -422,28 +575,21 @@ async def fetch_telegraph_article(
 
 
 async def fetch_signed_media(media_url: str, sig: str, secret_key: str) -> Tuple[bytes, str]:
-    """Fetch a Telegraph article image verified by server HMAC signature (SSRF-safe)."""
+    """Fetch a Telegraph article image verified by server HMAC signature (SSRF-safe) and mirror to R2."""
     if not verify_media_signature(media_url, sig, secret_key):
         raise PermissionError("图片代理签名无效")
     if not media_url.startswith(("http://", "https://")):
         raise ValueError("无效的图片地址")
 
-    async with httpx.AsyncClient(
-        timeout=15.0,
-        follow_redirects=True,
-        headers={"User-Agent": "SignalReader/2.0"},
-    ) as client:
-        async with client.stream("GET", media_url) as resp:
-            if resp.status_code >= 400:
-                raise ValueError(f"上游图片返回 HTTP {resp.status_code}")
-            content_type = (resp.headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
-            if not content_type.startswith("image/"):
-                raise ValueError("上游资源并非图片格式")
-            chunks: List[bytes] = []
-            total = 0
-            async for chunk in resp.aiter_bytes(chunk_size=65536):
-                total += len(chunk)
-                if total > MAX_MEDIA_BYTES:
-                    raise ValueError("图片体积超过 10MB 限制")
-                chunks.append(chunk)
-            return b"".join(chunks), content_type
+    data, content_type = await _download_upstream_image(media_url, timeout=15.0)
+    if is_r2_configured():
+        # Fire-and-forget cache into Cloudflare R2 without delaying response
+        asyncio.create_task(
+            upload_image_bytes(
+                data,
+                prefix="telegraph",
+                content_type_hint=content_type,
+                stable_key_seed=media_url,
+            )
+        )
+    return data, content_type

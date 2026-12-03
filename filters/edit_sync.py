@@ -1,3 +1,4 @@
+import json
 import logging
 import time
 from datetime import datetime
@@ -9,11 +10,25 @@ from telethon.errors import MessageAuthorRequiredError, MessageIdInvalidError, M
 from enums.enums import PreviewMode
 from filters.context import MessageContext
 from models.models import AuditLog, ForwardedMessageMapping, ForwardRule, get_session
+from utils.r2_storage import get_news_retention_days
 
 logger = logging.getLogger(__name__)
 
-# Retain mapping records for 30 days for stream & edit tracking; actual edit-sync enforces rule.sync_edit_window_hours (default 24h)
-MAPPING_RETENTION_SECONDS = 30 * 24 * 3600
+
+def _mapping_retention_seconds() -> int:
+    # Retain news records on server for 6 months (180 days by default)
+    return get_news_retention_days() * 24 * 3600
+
+
+def _message_has_real_media(msg) -> bool:
+    """Return True only for actual photo/file/video/audio/voice media (not pure link webpage previews)."""
+    media = getattr(msg, "media", None)
+    if not media:
+        return False
+    return any(
+        getattr(media, attr, None) is not None
+        for attr in ("photo", "document", "video", "audio", "voice")
+    )
 
 
 def _chat_id_candidates(raw_chat_id) -> List[str]:
@@ -83,6 +98,14 @@ def record_forwarded_mapping(context: MessageContext, audit_log_id: Optional[int
 
     src_chat_id = str(getattr(source_chat, "telegram_chat_id", None) or context.chat_id)
     source_link = _build_source_link(event, src_chat_id)
+    uploaded_urls = [u for u in (getattr(context, "uploaded_media_urls", None) or []) if isinstance(u, str) and u.strip()]
+    has_media_flag = bool(
+        uploaded_urls
+        or getattr(context, "has_real_media", False)
+        or context.is_media_group
+        or context.media_files
+        or _message_has_real_media(src_msg)
+    )
 
     session = None
     try:
@@ -95,7 +118,8 @@ def record_forwarded_mapping(context: MessageContext, audit_log_id: Optional[int
             target_chat_id=str(target_chat.telegram_chat_id),
             target_message_id=int(target_msg_id),
             use_bot=bool(rule.use_bot),
-            is_media=bool(context.is_media_group or context.media_files or getattr(src_msg, "media", None)),
+            is_media=has_media_flag,
+            media_urls_json=json.dumps(uploaded_urls, ensure_ascii=False) if uploaded_urls else None,
             source_chat_name=getattr(source_chat, "name", None) or src_chat_id,
             target_chat_name=getattr(target_chat, "name", None) or str(target_chat.telegram_chat_id),
             source_link=source_link or None,
@@ -108,8 +132,8 @@ def record_forwarded_mapping(context: MessageContext, audit_log_id: Optional[int
             audit_log_id=audit_log_id,
         )
         session.add(mapping)
-        # Lightweight pruning of expired mappings (>30d)
-        cutoff = now_ts - MAPPING_RETENTION_SECONDS
+        # Lightweight pruning of expired mappings (>180d / 6 months)
+        cutoff = now_ts - _mapping_retention_seconds()
         session.query(ForwardedMessageMapping).filter(ForwardedMessageMapping.created_ts < cutoff).delete()
         session.commit()
         logger.info(
