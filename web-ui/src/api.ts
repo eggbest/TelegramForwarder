@@ -1,9 +1,11 @@
 import type {
   AIConfigData,
   AIProviderStatus,
+  AdminUsersResponse,
   AuditLogItem,
   AuditSummary,
   AuthStatus,
+  BriefingEdition,
   ChatItem,
   DailyBriefingItem,
   EmailSettingsData,
@@ -78,9 +80,20 @@ export const api = {
     username?: string
     password: string
     confirm_password: string
+    briefing_morning?: boolean
+    briefing_evening?: boolean
   }) =>
     request<{ success: boolean } & AuthStatus>('/api/v1/auth/email/register', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateMySubscriptions: (payload: {
+    briefing_morning?: boolean
+    briefing_evening?: boolean
+    display_name?: string
+  }) =>
+    request<{ success: boolean } & AuthStatus>('/api/v1/me/subscriptions', {
+      method: 'PUT',
       body: JSON.stringify(payload),
     }),
   bindEmail: (email: string, code: string) =>
@@ -438,15 +451,76 @@ export const api = {
     request<{ article: TelegraphArticle }>(
       `/api/v1/public/telegraph?url=${encodeURIComponent(url)}${refresh ? '&refresh=true' : ''}`,
     ),
-  getPublicBriefings: (date?: string) => {
-    const qs = date ? `?date=${encodeURIComponent(date)}` : ''
-    return request<PublicBriefingsResponse>(`/api/v1/public/briefings${qs}`)
+  getPublicBriefings: (date?: string, edition?: BriefingEdition) => {
+    const sp = new URLSearchParams()
+    if (date) sp.set('date', date)
+    if (edition) sp.set('edition', edition)
+    const qs = sp.toString()
+    return request<PublicBriefingsResponse>(`/api/v1/public/briefings${qs ? `?${qs}` : ''}`)
   },
-  generateDailyBriefing: (payload?: { date?: string; model?: string; channel?: string }) =>
+  getDefaultBriefingPrompts: () =>
+    request<{ morning: string; evening: string }>('/api/v1/briefings/default-prompts'),
+  generateDailyBriefing: (payload?: {
+    date?: string
+    edition?: BriefingEdition
+    model?: string
+    channel?: string
+    send_email?: boolean
+  }) =>
     request<{ success: boolean; briefing: DailyBriefingItem }>('/api/v1/briefings/generate', {
       method: 'POST',
       body: JSON.stringify(payload || {}),
     }),
+  sendBriefingEmail: (briefingId: number, test_email?: string) =>
+    request<{
+      success: boolean
+      delivery: {
+        skipped: boolean
+        total_recipients: number
+        sent_count: number
+        failed_count: number
+        error_summary?: string
+      }
+    }>(`/api/v1/briefings/${briefingId}/send-email`, {
+      method: 'POST',
+      body: JSON.stringify(test_email ? { test_email } : {}),
+    }),
   deleteBriefing: (id: number) =>
     request<{ success: boolean }>(`/api/v1/briefings/${id}`, { method: 'DELETE' }),
+
+  // Admin User Dashboard
+  listAdminUsers: (params?: {
+    q?: string
+    role?: string
+    verified?: string
+    subscribed?: string
+    page?: number
+    page_size?: number
+  }) => {
+    const sp = new URLSearchParams()
+    if (params?.q) sp.set('q', params.q)
+    if (params?.role && params.role !== 'all') sp.set('role', params.role)
+    if (params?.verified && params.verified !== 'all') sp.set('verified', params.verified)
+    if (params?.subscribed && params.subscribed !== 'all') sp.set('subscribed', params.subscribed)
+    if (params?.page) sp.set('page', String(params.page))
+    if (params?.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<AdminUsersResponse>(`/api/v1/admin/users${qs ? `?${qs}` : ''}`)
+  },
+  updateAdminUser: (
+    userId: number,
+    payload: {
+      role?: 'admin' | 'reader'
+      is_disabled?: boolean
+      briefing_morning?: boolean
+      briefing_evening?: boolean
+      display_name?: string
+    },
+  ) =>
+    request<{ success: boolean; id: number }>(`/api/v1/admin/users/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteAdminUser: (userId: number) =>
+    request<{ success: boolean }>(`/api/v1/admin/users/${userId}`, { method: 'DELETE' }),
 }

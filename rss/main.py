@@ -76,12 +76,14 @@ def _public_origin(request: Request) -> str:
 def _render_spa_html(request: Request, is_briefing: bool = False, article_id: str | None = None):
     post_id = article_id or request.query_params.get("post")
     briefing_date = request.query_params.get("date")
+    briefing_edition = request.query_params.get("edition")
     try:
         raw_html = WEB_INDEX_FILE.read_text(encoding="utf-8")
         meta = get_public_og_metadata(
             post_id=post_id,
             is_briefing=is_briefing,
             briefing_date=briefing_date,
+            briefing_edition=briefing_edition,
         )
         origin = _public_origin(request)
         path_qs = request.url.path + (f"?{request.url.query}" if request.url.query else "")

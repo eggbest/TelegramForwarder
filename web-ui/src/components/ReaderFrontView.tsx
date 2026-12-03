@@ -15,11 +15,14 @@ import {
   Hash,
   Home,
   Lock,
+  Mail,
+  Moon,
   RefreshCw,
   Search,
   Settings,
   Share2,
   Sparkles,
+  Sun,
   SunMoon,
   User as UserIcon,
   X,
@@ -27,6 +30,7 @@ import {
 import { api } from '../api'
 import type {
   AuthStatus,
+  BriefingEdition,
   DailyBriefingItem,
   PublicBriefingsResponse,
   PublicStreamResponse,
@@ -258,6 +262,14 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
       return ''
     }
   })
+  const [selectedEdition, setSelectedEdition] = useState<BriefingEdition | ''>(() => {
+    try {
+      const ed = (new URLSearchParams(window.location.search).get('edition') || '').trim().toLowerCase()
+      return ed === 'morning' || ed === 'evening' ? ed : ''
+    } catch {
+      return ''
+    }
+  })
   const [loadingBriefing, setLoadingBriefing] = useState(false)
   const [generatingBriefing, setGeneratingBriefing] = useState(false)
 
@@ -426,13 +438,14 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     [debouncedQuery, selectedChannel, scope, notify],
   )
 
-  const loadBriefings = useCallback(async (date?: string) => {
+  const loadBriefings = useCallback(async (date?: string, edition?: BriefingEdition) => {
     setLoadingBriefing(true)
     try {
-      const res = await api.getPublicBriefings(date)
+      const res = await api.getPublicBriefings(date, edition)
       setPrivateLocked(false)
       setBriefingData(res)
       setSelectedDate(res.selected_date)
+      setSelectedEdition(res.selected_edition)
     } catch (err) {
       const msg = err instanceof Error ? err.message : ''
       if (msg.includes('401') || msg.includes('仅管理员可见')) {
@@ -448,8 +461,8 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   }, [loadStream])
 
   useEffect(() => {
-    loadBriefings(selectedDate || undefined)
-  }, [loadBriefings, selectedDate])
+    loadBriefings(selectedDate || undefined, selectedEdition || undefined)
+  }, [loadBriefings, selectedDate, selectedEdition])
 
   const siteTitle = streamData?.site?.title || briefingData?.site?.title || 'Signal'
   const siteSubtitle =
@@ -531,17 +544,21 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
     }, 1800)
   }
 
-  const handleGenerateBriefing = async () => {
+  const handleGenerateBriefing = async (editionOverride?: BriefingEdition) => {
     if (!isAdmin) {
-      notify('请先登录管理后台后再生成 AI 每日简报', 'error')
+      notify('请先登录管理后台后再生成 AI 早晚报', 'error')
       onOpenAdmin()
       return
     }
+    const targetEd: BriefingEdition = editionOverride || selectedEdition || 'evening'
     setGeneratingBriefing(true)
     try {
-      const res = await api.generateDailyBriefing({ date: selectedDate || undefined })
-      notify('每日简报已生成并存档')
-      await loadBriefings(res.briefing.briefing_date)
+      const res = await api.generateDailyBriefing({
+        date: selectedDate || undefined,
+        edition: targetEd,
+      })
+      notify(`${targetEd === 'morning' ? '每日早报' : '每日晚报'}已生成并存档`)
+      await loadBriefings(res.briefing.briefing_date, targetEd)
     } catch (err) {
       notify(err instanceof Error ? err.message : '生成简报失败', 'error')
     } finally {
@@ -551,9 +568,14 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
 
   const switchTab = (next: ReaderTab) => {
     setTab(next)
+    const edQs = selectedEdition ? `&edition=${encodeURIComponent(selectedEdition)}` : ''
     const pathMap: Record<ReaderTab, string> = {
       stream: '/',
-      briefing: selectedDate ? `/briefing?date=${encodeURIComponent(selectedDate)}` : '/briefing',
+      briefing: selectedDate
+        ? `/briefing?date=${encodeURIComponent(selectedDate)}${edQs}`
+        : selectedEdition
+          ? `/briefing?edition=${encodeURIComponent(selectedEdition)}`
+          : '/briefing',
       bookmarks: '/bookmarks',
       channels: '/channels',
     }
@@ -568,8 +590,23 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
   const selectBriefingDate = (nextDate: string) => {
     setSelectedDate(nextDate)
     if (tab === 'briefing' && nextDate) {
+      const edQs = selectedEdition ? `&edition=${encodeURIComponent(selectedEdition)}` : ''
       try {
-        window.history.replaceState(null, '', `/briefing?date=${encodeURIComponent(nextDate)}`)
+        window.history.replaceState(null, '', `/briefing?date=${encodeURIComponent(nextDate)}${edQs}`)
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const selectBriefingEdition = (nextEdition: BriefingEdition) => {
+    setSelectedEdition(nextEdition)
+    if (tab === 'briefing') {
+      const qs = selectedDate
+        ? `date=${encodeURIComponent(selectedDate)}&edition=${encodeURIComponent(nextEdition)}`
+        : `edition=${encodeURIComponent(nextEdition)}`
+      try {
+        window.history.replaceState(null, '', `/briefing?${qs}`)
       } catch {
         // ignore
       }
@@ -1565,54 +1602,116 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
         {/* ==================== VIEW 2: MUSEUM-GRADE BROADSHEET DAILY BRIEFING ==================== */}
         {tab === 'briefing' && (
           <div className="max-w-[760px] mx-auto space-y-6">
-            {/* Archive Date Stepper + Single Primary Action */}
+            {/* Archive Date Stepper + Morning/Evening Switcher + Actions */}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!canGoOlder}
+                    onClick={() => stepBriefingDate(-1)}
+                    className="p-2 rounded-full disabled:opacity-30 gallery-transition"
+                    style={{ backgroundColor: 'var(--g-paper)', border: '1px solid var(--g-rule)', color: 'var(--g-ink)' }}
+                    title="前一日"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <select
+                    value={selectedDate}
+                    onChange={(e) => selectBriefingDate(e.target.value)}
+                    aria-label="选择简报日期"
+                    className="px-3.5 py-2 rounded-full text-[13.5px] font-medium tabular-nums focus:outline-none"
+                    style={{
+                      backgroundColor: 'var(--g-paper)',
+                      border: '1px solid var(--g-rule)',
+                      color: 'var(--g-ink)',
+                    }}
+                  >
+                    {(briefingData?.dates || [selectedDate].filter(Boolean)).map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!canGoNewer}
+                    onClick={() => stepBriefingDate(1)}
+                    className="p-2 rounded-full disabled:opacity-30 gallery-transition"
+                    style={{ backgroundColor: 'var(--g-paper)', border: '1px solid var(--g-rule)', color: 'var(--g-ink)' }}
+                    title="后一日"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Morning / Evening Edition Segmented Switcher */}
+                <div
+                  className="inline-flex items-center p-1 rounded-full text-[13px]"
+                  style={{
+                    backgroundColor: 'var(--g-subtle)',
+                    border: '1px solid var(--g-rule)',
+                  }}
+                  role="tablist"
+                  aria-label="切换早报与晚报"
+                >
+                  {(
+                    [
+                      ['morning', '早报 07:00', Sun],
+                      ['evening', '晚报 19:00', Moon],
+                    ] as const
+                  ).map(([ed, label, Icon]) => {
+                    const active = (selectedEdition || currentBriefing?.edition || 'evening') === ed
+                    const archived = Boolean(briefingData?.editions_available?.[ed])
+                    return (
+                      <button
+                        key={ed}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => selectBriefingEdition(ed)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-medium gallery-transition"
+                        style={{
+                          backgroundColor: active ? 'var(--g-paper)' : 'transparent',
+                          color: active ? 'var(--g-ink)' : 'var(--g-muted)',
+                          boxShadow: active ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
+                        }}
+                      >
+                        <Icon className="w-3.5 h-3.5" style={{ color: active ? 'var(--g-accent)' : undefined }} />
+                        <span>{label}</span>
+                        {archived && (
+                          <span
+                            className="w-1.5 h-1.5 rounded-full"
+                            style={{ backgroundColor: 'var(--g-accent)' }}
+                            title="已存档 AI 简报"
+                          />
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={!canGoOlder}
-                  onClick={() => stepBriefingDate(-1)}
-                  className="p-2 rounded-full disabled:opacity-30 gallery-transition"
-                  style={{ backgroundColor: 'var(--g-paper)', border: '1px solid var(--g-rule)', color: 'var(--g-ink)' }}
-                  title="前一期"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <select
-                  value={selectedDate}
-                  onChange={(e) => selectBriefingDate(e.target.value)}
-                  aria-label="选择简报日期"
-                  className="px-3.5 py-2 rounded-full text-[13.5px] font-medium tabular-nums focus:outline-none"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-[13px] font-medium gallery-transition"
                   style={{
                     backgroundColor: 'var(--g-paper)',
                     border: '1px solid var(--g-rule)',
                     color: 'var(--g-ink)',
                   }}
+                  title="管理早报（07:00）与晚报（19:00）邮箱订阅"
                 >
-                  {(briefingData?.dates || [selectedDate].filter(Boolean)).map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={!canGoNewer}
-                  onClick={() => stepBriefingDate(1)}
-                  className="p-2 rounded-full disabled:opacity-30 gallery-transition"
-                  style={{ backgroundColor: 'var(--g-paper)', border: '1px solid var(--g-rule)', color: 'var(--g-ink)' }}
-                  title="后一期"
-                >
-                  <ChevronRight className="w-4 h-4" />
+                  <Mail className="w-3.5 h-3.5" style={{ color: 'var(--g-accent)' }} />
+                  <span>{auth?.authenticated ? '订阅设置' : '邮件订阅'}</span>
                 </button>
-              </div>
-
-              <div className="flex items-center gap-2">
                 {currentBriefing && (
                   <button
                     type="button"
                     onClick={() => setShareTarget({ kind: 'briefing', briefing: currentBriefing })}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13.5px] font-medium gallery-transition"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-[13px] font-medium gallery-transition"
                     style={{
                       backgroundColor: 'var(--g-paper)',
                       border: '1px solid var(--g-rule)',
@@ -1620,19 +1719,21 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                     }}
                   >
                     <Share2 className="w-3.5 h-3.5" />
-                    分享简报
+                    分享
                   </button>
                 )}
                 {isAdmin && (
                   <button
                     type="button"
                     disabled={generatingBriefing}
-                    onClick={handleGenerateBriefing}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13.5px] font-medium gallery-transition disabled:opacity-60"
+                    onClick={() => handleGenerateBriefing()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[13px] font-medium gallery-transition disabled:opacity-60"
                     style={{ backgroundColor: 'var(--g-ink)', color: 'var(--g-paper)' }}
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    {generatingBriefing ? '正在撰稿...' : '生成 AI 简报'}
+                    {generatingBriefing
+                      ? '正在撰稿...'
+                      : `生成${(selectedEdition || currentBriefing?.edition) === 'morning' ? '早报' : '晚报'}`}
                   </button>
                 )}
               </div>
@@ -1641,7 +1742,7 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
             {/* Archival Paper Broadsheet Sheet */}
             {loadingBriefing && !currentBriefing ? (
               <div className="py-20 text-center text-[14px]" style={{ color: 'var(--g-muted)' }}>
-                正在排印每日简报...
+                正在排印每日早晚报...
               </div>
             ) : currentBriefing ? (
               <article
@@ -1663,8 +1764,15 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                       color: 'var(--g-muted)',
                     }}
                   >
-                    <span className="font-editorial font-medium" style={{ color: 'var(--g-ink)' }}>
-                      {siteTitle} · 每日情报简报
+                    <span className="inline-flex items-center gap-2 font-editorial font-medium" style={{ color: 'var(--g-ink)' }}>
+                      <span>{siteTitle} · {currentBriefing.edition_label || '每日情报简报'}</span>
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-sans font-semibold"
+                        style={{ backgroundColor: 'var(--g-subtle)', color: 'var(--g-accent)' }}
+                      >
+                        {currentBriefing.edition === 'morning' ? <Sun className="w-3 h-3" /> : <Moon className="w-3 h-3" />}
+                        {currentBriefing.edition === 'morning' ? '07:00 早报' : '19:00 晚报'}
+                      </span>
                     </span>
                     <span>{formatEditorialDate(currentBriefing.briefing_date)}</span>
                   </div>
@@ -1687,8 +1795,10 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                     style={{ color: 'var(--g-faint)' }}
                   >
                     <span>
-                      涵盖 {currentBriefing.source_count} 个频道 · 收录 {currentBriefing.message_count} 条动态
+                      {currentBriefing.window_label ? `收录时段 ${currentBriefing.window_label} · ` : ''}
+                      涵盖 {currentBriefing.source_count} 个频道 · {currentBriefing.message_count} 条动态
                       {currentBriefing.model_used ? ` · ${currentBriefing.model_used}` : ''}
+                      {isAdmin && currentBriefing.emailed_count ? ` · 已邮寄 ${currentBriefing.emailed_count} 人` : ''}
                     </span>
                     <div className="flex items-center gap-4">
                       <button
@@ -1741,6 +1851,14 @@ export const ReaderFrontView: React.FC<ReaderFrontViewProps> = ({
                             {i + 1}.
                           </span>
                           <div className="min-w-0 flex-1">
+                            {h.tag && (
+                              <span
+                                className="inline-block px-2 py-0.5 mr-2 rounded-full text-[11px] font-medium align-middle"
+                                style={{ backgroundColor: 'var(--g-subtle)', color: 'var(--g-accent)' }}
+                              >
+                                {h.tag}
+                              </span>
+                            )}
                             <span className="font-semibold">{h.topic}</span>
                             {h.topic && h.summary ? '：' : ''}
                             <span>{h.summary}</span>

@@ -562,7 +562,8 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
     if (target.kind === 'post') {
       return `${origin}/article/${encodeURIComponent(target.item.id)}`
     }
-    return `${origin}/briefing?date=${encodeURIComponent(target.briefing.briefing_date)}`
+    const ed = target.briefing.edition ? `&edition=${encodeURIComponent(target.briefing.edition)}` : ''
+    return `${origin}/briefing?date=${encodeURIComponent(target.briefing.briefing_date)}${ed}`
   }, [origin, target])
 
   useEffect(() => {

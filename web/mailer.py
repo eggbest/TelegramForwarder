@@ -1,5 +1,6 @@
 import asyncio
 import email.utils
+import html
 import json
 import logging
 import os
@@ -134,7 +135,15 @@ def save_email_settings(patch: Dict[str, Any]) -> Dict[str, Any]:
     return serialize_email_settings_public(current)
 
 
-def _send_via_smtp_sync(cfg: Dict[str, Any], to_email: str, subject: str, html_body: str, text_body: str) -> None:
+def _send_via_smtp_sync(
+    cfg: Dict[str, Any],
+    to_email: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+    headers: Optional[Dict[str, str]] = None,
+    reply_to: Optional[str] = None,
+) -> None:
     host = str(cfg.get("smtp_host") or "").strip()
     port = int(cfg.get("smtp_port") or 465)
     user = str(cfg.get("smtp_user") or "").strip()
@@ -149,6 +158,16 @@ def _send_via_smtp_sync(cfg: Dict[str, Any], to_email: str, subject: str, html_b
     msg["From"] = email.utils.formataddr((from_name, from_email))
     msg["To"] = to_email
     msg["Date"] = email.utils.formatdate(localtime=True)
+    domain_part = from_email.split("@", 1)[1] if "@" in from_email else "localhost"
+    msg["Message-ID"] = email.utils.make_msgid(domain=domain_part)
+    if reply_to and is_valid_email(reply_to):
+        msg["Reply-To"] = reply_to
+    for hk, hv in (headers or {}).items():
+        if hk and hv:
+            clean_key = re.sub(r"[\r\n:]", "", str(hk)).strip()
+            clean_val = re.sub(r"[\r\n]", " ", str(hv)).strip()
+            if clean_key and clean_val:
+                msg[clean_key] = clean_val
     msg.attach(MIMEText(text_body, "plain", "utf-8"))
     msg.attach(MIMEText(html_body, "html", "utf-8"))
 
@@ -175,10 +194,12 @@ async def send_email(
     html_body: str,
     text_body: str,
     cfg_override: Optional[Dict[str, Any]] = None,
+    headers: Optional[Dict[str, str]] = None,
+    reply_to: Optional[str] = None,
 ) -> None:
     cfg = cfg_override or load_email_settings()
     if not is_email_delivery_configured(cfg):
-        raise ValueError("邮件发信服务尚未启用或配置不完整，请先在后台「备份与安全 → 邮件验证与登录」中配置 SMTP 或 Resend")
+        raise ValueError("邮件发信服务尚未启用或配置不完整，请先在后台「站点、邮件与安全 → 邮箱验证与邮箱登录服务」中配置 SMTP 或 Resend")
 
     provider = cfg.get("provider", "smtp")
     from_email = str(cfg.get("from_email") or "").strip()
@@ -186,6 +207,23 @@ async def send_email(
 
     if provider == "resend":
         api_key = str(cfg.get("resend_api_key") or "").strip()
+        payload: Dict[str, Any] = {
+            "from": f"{from_name} <{from_email}>",
+            "to": [to_email],
+            "subject": subject,
+            "html": html_body,
+            "text": text_body,
+        }
+        if reply_to and is_valid_email(reply_to):
+            payload["reply_to"] = reply_to
+        if headers:
+            clean_headers = {
+                re.sub(r"[\r\n:]", "", str(k)).strip(): re.sub(r"[\r\n]", " ", str(v)).strip()
+                for k, v in headers.items()
+                if k and v
+            }
+            if clean_headers:
+                payload["headers"] = clean_headers
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.post(
                 "https://api.resend.com/emails",
@@ -193,20 +231,23 @@ async def send_email(
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
                 },
-                json={
-                    "from": f"{from_name} <{from_email}>",
-                    "to": [to_email],
-                    "subject": subject,
-                    "html": html_body,
-                    "text": text_body,
-                },
+                json=payload,
             )
             if resp.status_code >= 400:
                 detail = resp.text[:240]
                 raise RuntimeError(f"Resend 发信失败 (HTTP {resp.status_code}): {detail}")
         return
 
-    await asyncio.to_thread(_send_via_smtp_sync, cfg, to_email, subject, html_body, text_body)
+    await asyncio.to_thread(
+        _send_via_smtp_sync,
+        cfg,
+        to_email,
+        subject,
+        html_body,
+        text_body,
+        headers,
+        reply_to,
+    )
 
 
 PURPOSE_LABELS = {
@@ -237,29 +278,34 @@ async def send_verification_code_email(
         f"{site_url or site_title}"
     )
 
+    safe_site = html.escape(site_title)
+    safe_action = html.escape(action_label)
+    safe_url = html.escape(site_url)
+    safe_code = html.escape(spaced_code)
+
     html_body = f"""<!doctype html>
 <html lang="zh-CN">
 <body style="margin:0;padding:32px 16px;background:#f4f3ee;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#161614;">
   <div style="max-width:480px;margin:0 auto;background:#ffffff;border:1px solid #e5e3dc;border-radius:20px;overflow:hidden;">
     <div style="background:#161614;color:#f6f5f0;padding:22px 28px;">
-      <div style="font-size:18px;font-weight:600;letter-spacing:-0.02em;">{site_title}</div>
-      <div style="font-size:12px;color:#b4b0a6;margin-top:4px;">{action_label}</div>
+      <div style="font-size:18px;font-weight:600;letter-spacing:-0.02em;">{safe_site}</div>
+      <div style="font-size:12px;color:#b4b0a6;margin-top:4px;">{safe_action}</div>
     </div>
     <div style="padding:28px;">
       <p style="margin:0 0 14px;font-size:15px;line-height:1.7;color:#2b2a26;">您好，</p>
       <p style="margin:0 0 20px;font-size:14px;line-height:1.7;color:#57554e;">
-        您正在 <strong>{site_title}</strong> 请求<strong>{action_label}</strong>。请在页面中输入以下 6 位验证码完成验证：
+        您正在 <strong>{safe_site}</strong> 请求<strong>{safe_action}</strong>。请在页面中输入以下 6 位验证码完成验证：
       </p>
       <div style="background:#f6f5f0;border:1px solid #e5e3dc;border-radius:14px;padding:18px 20px;text-align:center;margin:0 0 22px;">
-        <span style="font-size:30px;font-weight:700;letter-spacing:0.22em;color:#161614;font-family:'SF Mono',Consolas,monospace;">{spaced_code}</span>
+        <span style="font-size:30px;font-weight:700;letter-spacing:0.22em;color:#161614;font-family:'SF Mono',Consolas,monospace;">{safe_code}</span>
       </div>
       <p style="margin:0;font-size:12.5px;line-height:1.65;color:#8d8a82;">
         该验证码将在 <strong>10 分钟</strong>后失效，且仅可使用一次。如果这不是您本人的操作，请直接忽略此邮件。
       </p>
     </div>
     <div style="padding:16px 28px;border-top:1px solid #eceae4;font-size:12px;color:#9b9890;display:flex;justify-content:space-between;">
-      <span>{site_title} · 实时频道信息流</span>
-      <span>{site_url}</span>
+      <span>{safe_site} · 实时频道信息流</span>
+      <span>{safe_url}</span>
     </div>
   </div>
 </body>

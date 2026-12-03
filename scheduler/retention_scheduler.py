@@ -10,6 +10,7 @@ from sqlalchemy import text
 
 from models.models import (
     AuditLog,
+    BriefingDeliveryLog,
     DailyBriefing,
     EmailVerificationCode,
     ForwardedMessageMapping,
@@ -115,12 +116,15 @@ async def run_retention_cleanup_once() -> Dict[str, Any]:
             .delete(synchronize_session=False)
         )
 
-        # 4. Prune DailyBriefing older than 6 months
+        # 4. Prune DailyBriefing & BriefingDeliveryLog older than 6 months
         stats["deleted_briefings"] = (
             session.query(DailyBriefing)
             .filter(DailyBriefing.briefing_date < news_cutoff_date)
             .delete(synchronize_session=False)
         )
+        session.query(BriefingDeliveryLog).filter(
+            BriefingDeliveryLog.created_at < news_cutoff_str
+        ).delete(synchronize_session=False)
 
         # 5. Prune old email verification codes (> 7 days)
         stats["deleted_email_codes"] = (

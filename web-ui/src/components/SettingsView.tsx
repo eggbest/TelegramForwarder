@@ -3,13 +3,16 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  FileText,
   Globe,
   KeyRound,
   Mail,
+  Moon,
+  RotateCcw,
   Save,
   Send,
   ShieldCheck,
-  Sparkles,
+  Sun,
   Upload,
 } from 'lucide-react'
 import { api } from '../api'
@@ -41,12 +44,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [siteSubtitle, setSiteSubtitle] = useState('')
   const [publicFeed, setPublicFeed] = useState(true)
   const [briefingAutoEnabled, setBriefingAutoEnabled] = useState(true)
-  const [briefingTime, setBriefingTime] = useState('19:00')
+  const [briefingMorningEnabled, setBriefingMorningEnabled] = useState(true)
+  const [briefingMorningTime, setBriefingMorningTime] = useState('07:00')
+  const [briefingEveningEnabled, setBriefingEveningEnabled] = useState(true)
+  const [briefingEveningTime, setBriefingEveningTime] = useState('19:00')
+  const [briefingEmailAutoSend, setBriefingEmailAutoSend] = useState(true)
   const [briefingModel, setBriefingModel] = useState('')
-  const [briefingNextRun, setBriefingNextRun] = useState('')
-  const [briefingLastRunAt, setBriefingLastRunAt] = useState('')
-  const [briefingLastStatus, setBriefingLastStatus] = useState('')
-  const [runningBriefingNow, setRunningBriefingNow] = useState(false)
+  const [briefingMorningPrompt, setBriefingMorningPrompt] = useState('')
+  const [briefingEveningPrompt, setBriefingEveningPrompt] = useState('')
+  const [defaultPrompts, setDefaultPrompts] = useState<{ morning: string; evening: string } | null>(null)
+  const [promptEditorOpen, setPromptEditorOpen] = useState(false)
+  const [briefingMorningNextRun, setBriefingMorningNextRun] = useState('')
+  const [briefingMorningLastAt, setBriefingMorningLastAt] = useState('')
+  const [briefingMorningLastStatus, setBriefingMorningLastStatus] = useState('')
+  const [briefingEveningNextRun, setBriefingEveningNextRun] = useState('')
+  const [briefingEveningLastAt, setBriefingEveningLastAt] = useState('')
+  const [briefingEveningLastStatus, setBriefingEveningLastStatus] = useState('')
+  const [runningEdition, setRunningEdition] = useState<'morning' | 'evening' | null>(null)
   const [savingSite, setSavingSite] = useState(false)
 
   // Email delivery settings (SMTP / Resend)
@@ -93,12 +107,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setSiteSubtitle(s.subtitle)
         setPublicFeed(s.public_feed)
         setBriefingAutoEnabled(s.briefing_auto_enabled !== false)
-        setBriefingTime(s.briefing_schedule_time || '19:00')
+        setBriefingMorningEnabled(s.briefing_morning_enabled !== false)
+        setBriefingMorningTime(s.briefing_morning_time || '07:00')
+        setBriefingEveningEnabled(s.briefing_evening_enabled !== false)
+        setBriefingEveningTime(s.briefing_evening_time || s.briefing_schedule_time || '19:00')
+        setBriefingEmailAutoSend(s.briefing_email_auto_send !== false)
         setBriefingModel(s.briefing_model || '')
-        setBriefingNextRun(s.briefing_next_run || '')
-        setBriefingLastRunAt(s.briefing_last_run_at || '')
-        setBriefingLastStatus(s.briefing_last_status || '')
+        setBriefingMorningPrompt(s.briefing_morning_prompt || '')
+        setBriefingEveningPrompt(s.briefing_evening_prompt || '')
+        setBriefingMorningNextRun(s.briefing_morning_next_run || '')
+        setBriefingMorningLastAt(s.briefing_morning_last_run_at || '')
+        setBriefingMorningLastStatus(s.briefing_morning_last_status || '')
+        setBriefingEveningNextRun(s.briefing_evening_next_run || s.briefing_next_run || '')
+        setBriefingEveningLastAt(s.briefing_evening_last_run_at || s.briefing_last_run_at || '')
+        setBriefingEveningLastStatus(s.briefing_evening_last_status || s.briefing_last_status || '')
       })
+      .catch(() => {})
+
+    api
+      .getDefaultBriefingPrompts()
+      .then((p) => setDefaultPrompts(p))
       .catch(() => {})
 
     api
@@ -134,13 +162,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         subtitle: siteSubtitle.trim(),
         public_feed: publicFeed,
         briefing_auto_enabled: briefingAutoEnabled,
-        briefing_schedule_time: briefingTime || '19:00',
+        briefing_morning_enabled: briefingMorningEnabled,
+        briefing_morning_time: briefingMorningTime || '07:00',
+        briefing_evening_enabled: briefingEveningEnabled,
+        briefing_evening_time: briefingEveningTime || '19:00',
+        briefing_email_auto_send: briefingEmailAutoSend,
         briefing_model: briefingModel.trim(),
+        briefing_morning_prompt: briefingMorningPrompt.trim(),
+        briefing_evening_prompt: briefingEveningPrompt.trim(),
       })
-      setBriefingNextRun(updated.briefing_next_run || '')
-      setBriefingLastRunAt(updated.briefing_last_run_at || '')
-      setBriefingLastStatus(updated.briefing_last_status || '')
-      notify('前台信息流与每日简报定时设置已保存')
+      setBriefingMorningNextRun(updated.briefing_morning_next_run || '')
+      setBriefingEveningNextRun(updated.briefing_evening_next_run || '')
+      notify('前台信息流与早晚报定时设置已保存')
     } catch (err) {
       notify(err instanceof Error ? err.message : '保存站点设置失败', 'error')
     } finally {
@@ -148,21 +181,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   }
 
-  const handleRunBriefingNow = async () => {
-    setRunningBriefingNow(true)
+  const handleRunBriefingNow = async (edition: 'morning' | 'evening', sendEmail = false) => {
+    setRunningEdition(edition)
+    const label = edition === 'morning' ? '今日早报' : '今日晚报'
     try {
       const res = await api.generateDailyBriefing({
+        edition,
         model: briefingModel.trim() || undefined,
+        send_email: sendEmail,
       })
-      notify(`今日简报已更新：${res.briefing.title}`)
+      notify(`${label}已生成：${res.briefing.title}`)
       const refreshed = await api.getSiteSettings()
-      setBriefingNextRun(refreshed.briefing_next_run || '')
-      setBriefingLastRunAt(refreshed.briefing_last_run_at || '')
-      setBriefingLastStatus(refreshed.briefing_last_status || '')
+      setBriefingMorningNextRun(refreshed.briefing_morning_next_run || '')
+      setBriefingMorningLastAt(refreshed.briefing_morning_last_run_at || '')
+      setBriefingMorningLastStatus(refreshed.briefing_morning_last_status || '')
+      setBriefingEveningNextRun(refreshed.briefing_evening_next_run || '')
+      setBriefingEveningLastAt(refreshed.briefing_evening_last_run_at || '')
+      setBriefingEveningLastStatus(refreshed.briefing_evening_last_status || '')
     } catch (err) {
-      notify(err instanceof Error ? err.message : '生成每日简报失败', 'error')
+      notify(err instanceof Error ? err.message : `生成${label}失败`, 'error')
     } finally {
-      setRunningBriefingNow(false)
+      setRunningEdition(null)
     }
   }
 
@@ -362,8 +401,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
           </label>
 
-          {/* Scheduled Daily Briefing Auto-Update */}
-          <div className="rounded-2xl bg-slate-50/90 border border-slate-200/90 p-4 space-y-3.5">
+          {/* Scheduled Morning & Evening Briefings + Email Push */}
+          <div className="rounded-2xl bg-slate-50/90 border border-slate-200/90 p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="flex items-center gap-2.5 cursor-pointer">
                 <input
@@ -374,76 +413,178 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
                 <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-800">
                   <Clock className="w-4 h-4 text-sky-600" />
-                  每日定时自动更新每日简报
+                  每日早报（07:00）与晚报（19:00）自动生成
                 </span>
               </label>
-              {briefingNextRun && (
-                <span className="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-xs font-medium text-slate-600 tabular-nums">
-                  下次更新：{briefingNextRun}
-                </span>
-              )}
+
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer bg-white px-2.5 py-1 rounded-full border border-slate-200">
+                <input
+                  type="checkbox"
+                  checked={briefingEmailAutoSend}
+                  onChange={(e) => setBriefingEmailAutoSend(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-slate-300 text-sky-600"
+                />
+                <Mail className="w-3.5 h-3.5 text-sky-600" />
+                <span>生成后自动邮件推送给订阅用户</span>
+              </label>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">
-                  每日更新时间（Asia/Shanghai）
-                </label>
-                <div className="flex items-center gap-2">
+              {/* Morning Edition Card */}
+              <div className="rounded-xl bg-white border border-slate-200/90 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={briefingMorningEnabled}
+                      onChange={(e) => setBriefingMorningEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 text-amber-600"
+                    />
+                    <Sun className="w-4 h-4 text-amber-500" />
+                    <span className="text-sm font-semibold text-slate-800">每日早报</span>
+                  </label>
                   <input
                     type="time"
-                    value={briefingTime}
-                    onChange={(e) => setBriefingTime(e.target.value || '19:00')}
-                    className="px-3 py-1.5 text-sm border border-slate-300 rounded-xl bg-white tabular-nums"
+                    value={briefingMorningTime}
+                    onChange={(e) => setBriefingMorningTime(e.target.value || '07:00')}
+                    className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg bg-slate-50 tabular-nums"
                   />
-                  <div className="flex items-center gap-1 text-xs">
-                    {(
-                      [
-                        ['08:00', '早报'],
-                        ['19:00', '晚7点'],
-                        ['22:00', '夜报'],
-                      ] as const
-                    ).map(([t, label]) => (
-                      <button
-                        key={t}
-                        type="button"
-                        onClick={() => setBriefingTime(t)}
-                        className={`px-2 py-1 rounded-lg font-medium transition ${
-                          briefingTime === t
-                            ? 'bg-sky-600 text-white'
-                            : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
                 </div>
+                <div className="text-[11.5px] text-slate-500">
+                  收录范围：昨日晚报时间（{briefingEveningTime}）→ 今日早报时间（{briefingMorningTime}）
+                </div>
+                {briefingMorningNextRun && (
+                  <div className="text-[11.5px] text-amber-700 font-medium tabular-nums">
+                    下次生成：{briefingMorningNextRun}
+                  </div>
+                )}
+                {(briefingMorningLastAt || briefingMorningLastStatus) && (
+                  <div className="text-[11px] text-slate-400 truncate">
+                    {briefingMorningLastAt ? `${briefingMorningLastAt} · ` : ''}
+                    {briefingMorningLastStatus}
+                  </div>
+                )}
               </div>
 
+              {/* Evening Edition Card */}
+              <div className="rounded-xl bg-white border border-slate-200/90 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={briefingEveningEnabled}
+                      onChange={(e) => setBriefingEveningEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 text-sky-600"
+                    />
+                    <Moon className="w-4 h-4 text-sky-600" />
+                    <span className="text-sm font-semibold text-slate-800">每日晚报</span>
+                  </label>
+                  <input
+                    type="time"
+                    value={briefingEveningTime}
+                    onChange={(e) => setBriefingEveningTime(e.target.value || '19:00')}
+                    className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg bg-slate-50 tabular-nums"
+                  />
+                </div>
+                <div className="text-[11.5px] text-slate-500">
+                  收录范围：今日早报时间（{briefingMorningTime}）→ 今日晚报时间（{briefingEveningTime}）
+                </div>
+                {briefingEveningNextRun && (
+                  <div className="text-[11.5px] text-sky-700 font-medium tabular-nums">
+                    下次生成：{briefingEveningNextRun}
+                  </div>
+                )}
+                {(briefingEveningLastAt || briefingEveningLastStatus) && (
+                  <div className="text-[11px] text-slate-400 truncate">
+                    {briefingEveningLastAt ? `${briefingEveningLastAt} · ` : ''}
+                    {briefingEveningLastStatus}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">
-                  简报专用 AI 模型（选填，留空用全局默认）
+                  简报专用 AI 模型（选填，留空复用全局默认）
                 </label>
                 <input
                   type="text"
                   value={briefingModel}
                   onChange={(e) => setBriefingModel(e.target.value)}
-                  placeholder="例如 gpt-4o-mini / gpt-5.1-codex"
+                  placeholder="例如 gpt-6.2-sol / gpt-5.1-codex"
                   className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-xl bg-white"
                 />
               </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setPromptEditorOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700"
+                >
+                  <FileText className="w-3.5 h-3.5 text-sky-600" />
+                  {promptEditorOpen ? '收起早晚报 AI 提示词' : '自定义早报 / 晚报 AI 提示词'}
+                </button>
+              </div>
             </div>
 
-            {(briefingLastRunAt || briefingLastStatus) && (
-              <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
-                {briefingLastRunAt && <span className="tabular-nums">上次更新：{briefingLastRunAt}</span>}
-                {briefingLastStatus && <span>· {briefingLastStatus}</span>}
+            {promptEditorOpen && (
+              <div className="space-y-3 pt-2 border-t border-slate-200/80">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-slate-700">
+                      早报 AI 编辑提示词（留空使用内置专业隔夜早报规范）
+                    </label>
+                    {defaultPrompts && (
+                      <button
+                        type="button"
+                        onClick={() => setBriefingMorningPrompt(defaultPrompts.morning)}
+                        className="inline-flex items-center gap-1 text-[11.5px] text-sky-600 hover:underline"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        载入内置模板
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={briefingMorningPrompt}
+                    onChange={(e) => setBriefingMorningPrompt(e.target.value)}
+                    placeholder="留空则使用系统内置的专业《每日早报》编辑提示词（严格忠于原文、跨频道去重、四板块结构化 JSON）..."
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white leading-relaxed"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-slate-700">
+                      晚报 AI 编辑提示词（留空使用内置专业日间晚报规范）
+                    </label>
+                    {defaultPrompts && (
+                      <button
+                        type="button"
+                        onClick={() => setBriefingEveningPrompt(defaultPrompts.evening)}
+                        className="inline-flex items-center gap-1 text-[11.5px] text-sky-600 hover:underline"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        载入内置模板
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={briefingEveningPrompt}
+                    onChange={(e) => setBriefingEveningPrompt(e.target.value)}
+                    placeholder="留空则使用系统内置的专业《每日晚报》编辑提示词..."
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white leading-relaxed"
+                  />
+                </div>
               </div>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="submit"
               disabled={savingSite}
@@ -455,12 +596,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <button
               type="button"
-              disabled={runningBriefingNow}
-              onClick={handleRunBriefingNow}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-sm font-medium"
+              disabled={runningEdition !== null}
+              onClick={() => handleRunBriefingNow('morning', false)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 disabled:opacity-60 text-amber-800 text-sm font-medium"
             >
-              <Sparkles className="w-4 h-4 text-sky-600" />
-              {runningBriefingNow ? '正在生成今日简报...' : '立即更新今日简报'}
+              <Sun className="w-4 h-4" />
+              {runningEdition === 'morning' ? '正在生成早报...' : '立即生成早报'}
+            </button>
+
+            <button
+              type="button"
+              disabled={runningEdition !== null}
+              onClick={() => handleRunBriefingNow('evening', false)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 disabled:opacity-60 text-sky-800 text-sm font-medium"
+            >
+              <Moon className="w-4 h-4" />
+              {runningEdition === 'evening' ? '正在生成晚报...' : '立即生成晚报'}
             </button>
           </div>
         </form>

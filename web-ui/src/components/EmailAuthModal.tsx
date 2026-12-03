@@ -6,8 +6,10 @@ import {
   Lock,
   LogOut,
   Mail,
+  Moon,
   Settings,
   ShieldCheck,
+  Sun,
   User as UserIcon,
   X,
 } from 'lucide-react'
@@ -51,6 +53,9 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
   const [cooldown, setCooldown] = useState(0)
   const [sendingCode, setSendingCode] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [savingSub, setSavingSub] = useState(false)
+  const [regMorning, setRegMorning] = useState(true)
+  const [regEvening, setRegEvening] = useState(true)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -133,6 +138,8 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
         username: username.trim() || undefined,
         password,
         confirm_password: confirmPassword,
+        briefing_morning: regMorning,
+        briefing_evening: regEvening,
       })
       onAuthUpdated(res)
       notify('邮箱验证注册成功，已自动登录')
@@ -185,6 +192,29 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
       setError(err instanceof Error ? err.message : '绑定邮箱失败')
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const handleToggleSubscription = async (edition: 'morning' | 'evening') => {
+    if (!auth?.authenticated || savingSub) return
+    const nextVal = edition === 'morning' ? !auth.briefing_morning : !auth.briefing_evening
+    setSavingSub(true)
+    try {
+      const updated = await api.updateMySubscriptions(
+        edition === 'morning'
+          ? { briefing_morning: nextVal }
+          : { briefing_evening: nextVal },
+      )
+      onAuthUpdated(updated)
+      notify(
+        `${edition === 'morning' ? '每日早报（07:00）' : '每日晚报（19:00）'}邮件推送已${
+          nextVal ? '开启' : '取消订阅'
+        }`,
+      )
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '更新订阅偏好失败', 'error')
+    } finally {
+      setSavingSub(false)
     }
   }
 
@@ -275,6 +305,90 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
               <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--g-muted)' }}>
                 当前账号已开启云端收藏同步，在任意设备登录后均可无缝查看收藏动态。
               </p>
+
+              {/* Morning & Evening Briefing Email Subscription Preferences */}
+              <div
+                className="rounded-2xl p-4 space-y-3"
+                style={{
+                  backgroundColor: 'var(--g-subtle)',
+                  border: '1px solid var(--g-rule)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[13px] font-semibold">早晚报邮件推送订阅</div>
+                  <span className="text-[11px]" style={{ color: 'var(--g-faint)' }}>
+                    支持随时一键退订
+                  </span>
+                </div>
+
+                {!auth.email || !auth.email_verified ? (
+                  <p className="text-[12px] leading-relaxed" style={{ color: 'var(--g-muted)' }}>
+                    在下方绑定并验证电子邮箱后，即可自动接收每日早报（07:00）与晚报（19:00）邮件。
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={savingSub}
+                      onClick={() => handleToggleSubscription('morning')}
+                      className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left gallery-transition disabled:opacity-60"
+                      style={{
+                        backgroundColor: 'var(--g-paper)',
+                        border: `1px solid ${auth.briefing_morning ? 'var(--g-accent)' : 'var(--g-rule)'}`,
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                          <Sun className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--g-accent)' }} />
+                          <span>每日早报</span>
+                        </div>
+                        <div className="text-[11px] tabular-nums mt-0.5" style={{ color: 'var(--g-faint)' }}>
+                          每日 07:00
+                        </div>
+                      </div>
+                      <span
+                        className="px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0"
+                        style={{
+                          backgroundColor: auth.briefing_morning ? 'var(--g-ink)' : 'var(--g-subtle)',
+                          color: auth.briefing_morning ? 'var(--g-paper)' : 'var(--g-muted)',
+                        }}
+                      >
+                        {auth.briefing_morning ? '已订阅' : '已关闭'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={savingSub}
+                      onClick={() => handleToggleSubscription('evening')}
+                      className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left gallery-transition disabled:opacity-60"
+                      style={{
+                        backgroundColor: 'var(--g-paper)',
+                        border: `1px solid ${auth.briefing_evening ? 'var(--g-accent)' : 'var(--g-rule)'}`,
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                          <Moon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--g-accent)' }} />
+                          <span>每日晚报</span>
+                        </div>
+                        <div className="text-[11px] tabular-nums mt-0.5" style={{ color: 'var(--g-faint)' }}>
+                          每日 19:00
+                        </div>
+                      </div>
+                      <span
+                        className="px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0"
+                        style={{
+                          backgroundColor: auth.briefing_evening ? 'var(--g-ink)' : 'var(--g-subtle)',
+                          color: auth.briefing_evening ? 'var(--g-paper)' : 'var(--g-muted)',
+                        }}
+                      >
+                        {auth.briefing_evening ? '已订阅' : '已关闭'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
 
               {/* Bind / Update Verified Email */}
               <form
@@ -660,6 +774,33 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
                       className="w-full px-3.5 py-2.5 rounded-xl text-[13.5px] focus:outline-none"
                       style={inputStyle}
                     />
+                  </div>
+
+                  <div
+                    className="rounded-xl px-3.5 py-2.5 space-y-1.5 text-[12px]"
+                    style={{ backgroundColor: 'var(--g-subtle)', color: 'var(--g-muted)' }}
+                  >
+                    <div className="font-medium" style={{ color: 'var(--g-ink)' }}>
+                      订阅早晚报邮件（可随时在邮件底部一键退订）
+                    </div>
+                    <div className="flex items-center gap-4">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={regMorning}
+                          onChange={(e) => setRegMorning(e.target.checked)}
+                        />
+                        <span>早报（07:00）</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={regEvening}
+                          onChange={(e) => setRegEvening(e.target.checked)}
+                        />
+                        <span>晚报（19:00）</span>
+                      </label>
+                    </div>
                   </div>
 
                   <button

@@ -15,6 +15,7 @@ import httpx
 import jwt
 import pytz
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func
 from sqlalchemy.exc import IntegrityError
@@ -49,6 +50,7 @@ from filters.ai_moderation_filter import (
 )
 from models.models import (
     AuditLog,
+    BriefingDeliveryLog,
     Chat,
     DailyBriefing,
     EmailVerificationCode,
@@ -75,6 +77,18 @@ from utils.settings import (
     load_summary_times,
 )
 from version import VERSION, WEB_SITE_URL
+from web.briefing import (
+    DEFAULT_EVENING_PROMPT,
+    DEFAULT_MORNING_PROMPT,
+    EDITION_META,
+    build_briefing_ai_prompt,
+    compute_briefing_window,
+    dispatch_briefing_emails,
+    ensure_user_unsubscribe_token,
+    format_window_label,
+    normalize_edition,
+    render_unsubscribe_html,
+)
 from web.mailer import (
     is_email_delivery_configured,
     is_valid_email,
@@ -146,6 +160,8 @@ def get_optional_user(request: Request) -> Optional[User]:
     try:
         user = session.query(User).filter(User.username == username).first()
         if user:
+            if getattr(user, "is_disabled", False):
+                return None
             session.expunge(user)
         return user
     finally:
@@ -671,6 +687,8 @@ def _serialize_user_auth(user: Optional[User], has_user: bool) -> Dict[str, Any]
         "email_verified": bool(getattr(user, "email_verified", False)) if user else False,
         "role": (getattr(user, "role", None) or "admin") if user else None,
         "display_name": (getattr(user, "display_name", None) or user.username) if user else None,
+        "briefing_morning": bool(getattr(user, "briefing_morning", True)) if user else False,
+        "briefing_evening": bool(getattr(user, "briefing_evening", True)) if user else False,
         "email_enabled": is_email_delivery_configured(email_cfg),
         "allow_email_registration": bool(email_cfg.get("allow_email_registration", True)),
         "version": VERSION,
@@ -811,6 +829,26 @@ class EmailRegisterRequest(BaseModel):
     username: Optional[str] = None
     password: str = Field(..., min_length=6)
     confirm_password: str = Field(..., min_length=6)
+    briefing_morning: bool = True
+    briefing_evening: bool = True
+
+
+class UserSubscriptionUpdate(BaseModel):
+    briefing_morning: Optional[bool] = None
+    briefing_evening: Optional[bool] = None
+    display_name: Optional[str] = None
+
+
+class AdminUserUpdate(BaseModel):
+    role: Optional[str] = None
+    is_disabled: Optional[bool] = None
+    briefing_morning: Optional[bool] = None
+    briefing_evening: Optional[bool] = None
+    display_name: Optional[str] = None
+
+
+class BriefingEmailSendRequest(BaseModel):
+    test_email: Optional[str] = None
 
 
 class EmailBindRequest(BaseModel):
@@ -903,6 +941,13 @@ def auth_login(payload: AuthCredentials, response: Response):
             )
         if not user or not check_password_hash(user.password, payload.password):
             raise HTTPException(status_code=401, detail="用户名/邮箱或密码错误")
+        if getattr(user, "is_disabled", False):
+            raise HTTPException(status_code=403, detail="该账号已被管理员禁用，请联系站点管理员")
+
+        user.last_login_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        if not getattr(user, "unsubscribe_token", None):
+            user.unsubscribe_token = secrets.token_urlsafe(24)
+        session.commit()
 
         _set_auth_cookie(response, user.username)
         return {"success": True, **_serialize_user_auth(user, True)}
@@ -982,6 +1027,7 @@ def auth_email_verify_login(payload: EmailCodeLoginRequest, response: Response):
         _verify_and_consume_email_code(session, email_addr, "login", payload.code)
 
         user = session.query(User).filter(func.lower(User.email) == email_addr).first()
+        now_utc_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
         if not user:
             if not email_cfg.get("allow_email_registration", True):
                 raise HTTPException(status_code=403, detail="站点当前未开放新用户邮箱注册")
@@ -994,14 +1040,24 @@ def auth_email_verify_login(payload: EmailCodeLoginRequest, response: Response):
                 email_verified=True,
                 role="reader",
                 display_name=prefix[:32] or uname,
-                created_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+                created_at=now_utc_str,
+                last_login_at=now_utc_str,
+                is_disabled=False,
+                briefing_morning=True,
+                briefing_evening=True,
+                unsubscribe_token=secrets.token_urlsafe(24),
             )
             session.add(user)
             session.commit()
         else:
+            if getattr(user, "is_disabled", False):
+                raise HTTPException(status_code=403, detail="该账号已被管理员禁用，请联系站点管理员")
             if not user.email_verified:
                 user.email_verified = True
-                session.commit()
+            user.last_login_at = now_utc_str
+            if not getattr(user, "unsubscribe_token", None):
+                user.unsubscribe_token = secrets.token_urlsafe(24)
+            session.commit()
 
         _set_auth_cookie(response, user.username)
         return {"success": True, **_serialize_user_auth(user, True)}
@@ -1031,6 +1087,7 @@ def auth_email_register(payload: EmailRegisterRequest, response: Response):
         desired = (payload.username or "").strip() or email_addr.split("@")[0]
         uname = _generate_unique_username(session, desired)
         is_first_user = session.query(User).count() == 0
+        now_utc_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
         user = User(
             username=uname,
             password=generate_password_hash(payload.password),
@@ -1038,7 +1095,12 @@ def auth_email_register(payload: EmailRegisterRequest, response: Response):
             email_verified=True,
             role="admin" if is_first_user else "reader",
             display_name=(payload.username or "").strip()[:32] or uname,
-            created_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+            created_at=now_utc_str,
+            last_login_at=now_utc_str,
+            is_disabled=False,
+            briefing_morning=bool(payload.briefing_morning),
+            briefing_evening=bool(payload.briefing_evening),
+            unsubscribe_token=secrets.token_urlsafe(24),
         )
         session.add(user)
         session.commit()
@@ -1075,6 +1137,8 @@ def auth_email_bind(
             raise HTTPException(status_code=404, detail="账号不存在")
         db_user.email = email_addr
         db_user.email_verified = True
+        if not getattr(db_user, "unsubscribe_token", None):
+            db_user.unsubscribe_token = secrets.token_urlsafe(24)
         session.commit()
         return {"success": True, **_serialize_user_auth(db_user, True)}
     finally:
@@ -2989,31 +3053,59 @@ def _validate_hhmm(raw: str, fallback: str = "19:00") -> str:
     return fallback
 
 
-def _compute_next_briefing_run(cfg: Dict[str, Any]) -> str:
+def _compute_next_edition_run(cfg: Dict[str, Any], edition: str) -> str:
+    ed = normalize_edition(edition)
     if not cfg.get("briefing_auto_enabled", True):
         return "未启用"
-    sched = _validate_hhmm(str(cfg.get("briefing_schedule_time") or "19:00"))
+    if not cfg.get(f"briefing_{ed}_enabled", True):
+        return "未启用"
+    fallback = "07:00" if ed == "morning" else "19:00"
+    sched = _validate_hhmm(str(cfg.get(f"briefing_{ed}_time") or fallback), fallback=fallback)
     hh, mm = (int(x) for x in sched.split(":"))
     tz = pytz.timezone(DEFAULT_TIMEZONE)
     now = datetime.now(tz)
     today_str = now.strftime("%Y-%m-%d")
     scheduled_today = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    already_ran_today = cfg.get("briefing_last_run_date") == today_str
+    already_ran_today = cfg.get(f"briefing_{ed}_last_run_date") == today_str
     if not already_ran_today and now < scheduled_today:
-        return f"今天 {sched} ({DEFAULT_TIMEZONE})"
-    if not already_ran_today and now >= scheduled_today:
-        return f"即将执行（今日 {sched} 补跑）"
-    return f"明天 {sched} ({DEFAULT_TIMEZONE})"
+        return f"今天 {sched}"
+    if not already_ran_today and scheduled_today <= now <= scheduled_today + timedelta(hours=2):
+        return f"即将执行（今日 {sched}）"
+    return f"明天 {sched}"
+
+
+def _compute_next_briefing_run(cfg: Dict[str, Any]) -> str:
+    if not cfg.get("briefing_auto_enabled", True):
+        return "未启用"
+    parts = []
+    if cfg.get("briefing_morning_enabled", True):
+        parts.append(f"早报 {_compute_next_edition_run(cfg, 'morning')}")
+    if cfg.get("briefing_evening_enabled", True):
+        parts.append(f"晚报 {_compute_next_edition_run(cfg, 'evening')}")
+    return " · ".join(parts) if parts else "未启用"
 
 
 def _load_site_settings() -> Dict[str, Any]:
     defaults: Dict[str, Any] = {
         "title": "Signal",
-        "subtitle": "克制、实时的频道信息流与每日情报简报",
+        "subtitle": "克制、实时的频道信息流与每日早晚报",
         "public_feed": True,
         "briefing_auto_enabled": True,
+        "briefing_morning_enabled": True,
+        "briefing_morning_time": "07:00",
+        "briefing_evening_enabled": True,
+        "briefing_evening_time": "19:00",
+        "briefing_email_auto_send": True,
         "briefing_schedule_time": "19:00",
         "briefing_model": "",
+        "briefing_morning_prompt": "",
+        "briefing_evening_prompt": "",
+        "briefing_morning_last_run_date": "",
+        "briefing_morning_last_run_at": "",
+        "briefing_morning_last_status": "",
+        "briefing_evening_last_run_date": "",
+        "briefing_evening_last_run_at": "",
+        "briefing_evening_last_status": "",
         "briefing_last_run_date": "",
         "briefing_last_run_at": "",
         "briefing_last_status": "",
@@ -3023,18 +3115,40 @@ def _load_site_settings() -> Dict[str, Any]:
     try:
         raw = json.loads(SITE_SETTINGS_PATH.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
+            evening_time = _validate_hhmm(
+                str(raw.get("briefing_evening_time") or raw.get("briefing_schedule_time") or "19:00"),
+                fallback="19:00",
+            )
+            morning_time = _validate_hhmm(
+                str(raw.get("briefing_morning_time") or "07:00"),
+                fallback="07:00",
+            )
+            ev_last_date = str(raw.get("briefing_evening_last_run_date") or raw.get("briefing_last_run_date") or "").strip()
+            ev_last_at = str(raw.get("briefing_evening_last_run_at") or raw.get("briefing_last_run_at") or "").strip()
+            ev_last_status = str(raw.get("briefing_evening_last_status") or raw.get("briefing_last_status") or "").strip()
             return {
                 "title": str(raw.get("title") or defaults["title"]).strip() or defaults["title"],
                 "subtitle": str(raw.get("subtitle") or defaults["subtitle"]).strip() or defaults["subtitle"],
                 "public_feed": bool(raw.get("public_feed", True)),
                 "briefing_auto_enabled": bool(raw.get("briefing_auto_enabled", True)),
-                "briefing_schedule_time": _validate_hhmm(
-                    str(raw.get("briefing_schedule_time") or "19:00")
-                ),
+                "briefing_morning_enabled": bool(raw.get("briefing_morning_enabled", True)),
+                "briefing_morning_time": morning_time,
+                "briefing_evening_enabled": bool(raw.get("briefing_evening_enabled", True)),
+                "briefing_evening_time": evening_time,
+                "briefing_email_auto_send": bool(raw.get("briefing_email_auto_send", True)),
+                "briefing_schedule_time": evening_time,
                 "briefing_model": str(raw.get("briefing_model") or "").strip(),
-                "briefing_last_run_date": str(raw.get("briefing_last_run_date") or "").strip(),
-                "briefing_last_run_at": str(raw.get("briefing_last_run_at") or "").strip(),
-                "briefing_last_status": str(raw.get("briefing_last_status") or "").strip(),
+                "briefing_morning_prompt": str(raw.get("briefing_morning_prompt") or "").strip(),
+                "briefing_evening_prompt": str(raw.get("briefing_evening_prompt") or "").strip(),
+                "briefing_morning_last_run_date": str(raw.get("briefing_morning_last_run_date") or "").strip(),
+                "briefing_morning_last_run_at": str(raw.get("briefing_morning_last_run_at") or "").strip(),
+                "briefing_morning_last_status": str(raw.get("briefing_morning_last_status") or "").strip(),
+                "briefing_evening_last_run_date": ev_last_date,
+                "briefing_evening_last_run_at": ev_last_at,
+                "briefing_evening_last_status": ev_last_status,
+                "briefing_last_run_date": ev_last_date,
+                "briefing_last_run_at": ev_last_at,
+                "briefing_last_status": ev_last_status,
             }
     except Exception:
         pass
@@ -3046,6 +3160,8 @@ def _enrich_site_settings(cfg: Dict[str, Any]) -> Dict[str, Any]:
         **cfg,
         "timezone": DEFAULT_TIMEZONE,
         "briefing_next_run": _compute_next_briefing_run(cfg),
+        "briefing_morning_next_run": _compute_next_edition_run(cfg, "morning"),
+        "briefing_evening_next_run": _compute_next_edition_run(cfg, "evening"),
     }
 
 
@@ -3053,6 +3169,8 @@ def _save_site_settings(data: Dict[str, Any]) -> Dict[str, Any]:
     SITE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     current = _load_site_settings()
     current.update(data)
+    if "briefing_evening_time" in data:
+        current["briefing_schedule_time"] = current["briefing_evening_time"]
     SITE_SETTINGS_PATH.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
     return _enrich_site_settings(current)
 
@@ -3062,14 +3180,23 @@ class SiteSettingsUpdate(BaseModel):
     subtitle: Optional[str] = None
     public_feed: Optional[bool] = None
     briefing_auto_enabled: Optional[bool] = None
+    briefing_morning_enabled: Optional[bool] = None
+    briefing_morning_time: Optional[str] = None
+    briefing_evening_enabled: Optional[bool] = None
+    briefing_evening_time: Optional[str] = None
+    briefing_email_auto_send: Optional[bool] = None
     briefing_schedule_time: Optional[str] = None
     briefing_model: Optional[str] = None
+    briefing_morning_prompt: Optional[str] = None
+    briefing_evening_prompt: Optional[str] = None
 
 
 class BriefingGenerateRequest(BaseModel):
     date: Optional[str] = None
+    edition: Optional[str] = None  # morning | evening
     model: Optional[str] = None
     channel: Optional[str] = None
+    send_email: bool = False
 
 
 def _ensure_feed_access(user: Optional[User]) -> Dict[str, Any]:
@@ -3236,6 +3363,7 @@ def get_public_og_metadata(
     post_id: Optional[str] = None,
     is_briefing: bool = False,
     briefing_date: Optional[str] = None,
+    briefing_edition: Optional[str] = None,
 ) -> Dict[str, str]:
     """Build dynamic OpenGraph title/description for shared post & briefing links."""
     site = _load_site_settings()
@@ -3263,28 +3391,33 @@ def get_public_og_metadata(
                 }
         if is_briefing:
             q = session.query(DailyBriefing)
+            ed_filter = normalize_edition(briefing_edition) if briefing_edition else None
             if briefing_date and briefing_date.strip():
-                row = (
-                    q.filter(DailyBriefing.briefing_date == briefing_date.strip())
-                    .order_by(desc(DailyBriefing.id))
-                    .first()
-                )
+                q = q.filter(DailyBriefing.briefing_date == briefing_date.strip())
+                if ed_filter:
+                    q = q.filter(DailyBriefing.edition == ed_filter)
+                row = q.order_by(desc(DailyBriefing.id)).first()
             else:
+                if ed_filter:
+                    q = q.filter(DailyBriefing.edition == ed_filter)
                 row = q.order_by(desc(DailyBriefing.briefing_date), desc(DailyBriefing.id)).first()
             if row:
+                ed = normalize_edition(getattr(row, "edition", None))
+                ed_lbl = EDITION_META[ed]["label"]
                 desc_text = " ".join((row.lead or row.content or "").split())
                 excerpt = (desc_text[:156] + "…") if len(desc_text) > 156 else desc_text
                 return {
-                    "title": f"{row.title} · {site_title}",
+                    "title": f"[{ed_lbl}] {row.title} · {site_title}",
                     "description": excerpt or site_subtitle,
                 }
+            ed_lbl = EDITION_META[ed_filter]["full_label"] if ed_filter else "每日早晚报"
             if briefing_date and briefing_date.strip():
                 return {
-                    "title": f"{briefing_date.strip()} 每日情报简报 · {site_title}",
+                    "title": f"{briefing_date.strip()} {ed_lbl} · {site_title}",
                     "description": site_subtitle,
                 }
             return {
-                "title": f"每日情报简报 · {site_title}",
+                "title": f"{ed_lbl} · {site_title}",
                 "description": site_subtitle,
             }
     except Exception as e:
@@ -3356,13 +3489,31 @@ def update_site_settings(payload: SiteSettingsUpdate, user: User = Depends(requi
         patch["public_feed"] = bool(payload.public_feed)
     if payload.briefing_auto_enabled is not None:
         patch["briefing_auto_enabled"] = bool(payload.briefing_auto_enabled)
-    if payload.briefing_schedule_time is not None:
-        s = payload.briefing_schedule_time.strip()
+    if payload.briefing_morning_enabled is not None:
+        patch["briefing_morning_enabled"] = bool(payload.briefing_morning_enabled)
+    if payload.briefing_evening_enabled is not None:
+        patch["briefing_evening_enabled"] = bool(payload.briefing_evening_enabled)
+    if payload.briefing_email_auto_send is not None:
+        patch["briefing_email_auto_send"] = bool(payload.briefing_email_auto_send)
+    if payload.briefing_morning_time is not None:
+        s = payload.briefing_morning_time.strip()
         if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", s):
-            raise HTTPException(status_code=400, detail="定时更新时间格式须为 HH:MM（如 19:00）")
-        patch["briefing_schedule_time"] = _validate_hhmm(s)
+            raise HTTPException(status_code=400, detail="早报时间格式须为 HH:MM（如 07:00）")
+        patch["briefing_morning_time"] = _validate_hhmm(s, fallback="07:00")
+    raw_evening_time = payload.briefing_evening_time if payload.briefing_evening_time is not None else payload.briefing_schedule_time
+    if raw_evening_time is not None:
+        s = raw_evening_time.strip()
+        if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", s):
+            raise HTTPException(status_code=400, detail="晚报时间格式须为 HH:MM（如 19:00）")
+        validated_ev = _validate_hhmm(s, fallback="19:00")
+        patch["briefing_evening_time"] = validated_ev
+        patch["briefing_schedule_time"] = validated_ev
     if payload.briefing_model is not None:
         patch["briefing_model"] = payload.briefing_model.strip()
+    if payload.briefing_morning_prompt is not None:
+        patch["briefing_morning_prompt"] = payload.briefing_morning_prompt.strip()
+    if payload.briefing_evening_prompt is not None:
+        patch["briefing_evening_prompt"] = payload.briefing_evening_prompt.strip()
     return _save_site_settings(patch)
 
 
@@ -3523,10 +3674,22 @@ def _serialize_briefing(row: DailyBriefing) -> Dict[str, Any]:
                 highlights = parsed
         except Exception:
             pass
+    edition = normalize_edition(getattr(row, "edition", None))
+    meta = EDITION_META[edition]
     t = _utc_str_to_local_parts(row.created_at)
+    emailed_t = _utc_str_to_local_parts(row.emailed_at) if getattr(row, "emailed_at", None) else None
+    w_start = getattr(row, "window_start", None) or ""
+    w_end = getattr(row, "window_end", None) or ""
     return {
         "id": row.id,
         "briefing_date": row.briefing_date,
+        "edition": edition,
+        "edition_label": meta["full_label"],
+        "edition_short": meta["label"],
+        "edition_subtitle": meta["subtitle"],
+        "window_start": w_start,
+        "window_end": w_end,
+        "window_label": format_window_label(w_start, w_end, edition, row.briefing_date),
         "title": row.title,
         "lead": row.lead or "",
         "content": row.content,
@@ -3535,15 +3698,26 @@ def _serialize_briefing(row: DailyBriefing) -> Dict[str, Any]:
         "message_count": int(row.message_count or 0),
         "model_used": row.model_used or "",
         "rule_id": row.rule_id,
+        "emailed_at": emailed_t["display"] if emailed_t else None,
+        "emailed_count": int(getattr(row, "emailed_count", 0) or 0),
         "created_at": t["display"],
         "is_auto_preview": False,
     }
 
 
-def _build_heuristic_briefing(date_str: str, day_items: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Synthesize a crisp structured briefing when no AI briefing is archived yet."""
+def _build_heuristic_briefing(
+    date_str: str,
+    window_items: List[Dict[str, Any]],
+    edition: str = "evening",
+    window_info: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Synthesize a crisp structured morning/evening briefing when no AI briefing is archived yet."""
+    ed = normalize_edition(edition)
+    meta = EDITION_META[ed]
+    w_info = window_info or compute_briefing_window(date_str, ed)
+
     by_channel: Dict[str, List[Dict[str, Any]]] = {}
-    for it in day_items:
+    for it in window_items:
         by_channel.setdefault(it["source_channel"], []).append(it)
 
     highlights: List[Dict[str, str]] = []
@@ -3553,7 +3727,7 @@ def _build_heuristic_briefing(date_str: str, day_items: List[Dict[str, Any]]) ->
         top_post = posts[0]
         clean_top = _strip_markdown_for_preview(top_post["content"])
         snippet = (clean_top[:92] + "…") if len(clean_top) > 92 else clean_top
-        highlights.append({"topic": ch, "summary": snippet, "channel": ch})
+        highlights.append({"tag": meta["label"], "topic": ch, "summary": snippet, "channel": ch})
 
         bullet_lines = []
         for p in posts[:5]:
@@ -3562,42 +3736,73 @@ def _build_heuristic_briefing(date_str: str, day_items: List[Dict[str, Any]]) ->
         sections.append(f"### {ch}（{len(posts)} 条）\n" + "\n".join(bullet_lines))
 
     lead = (
-        f"共收录来自 {len(by_channel)} 个频道的 {len(day_items)} 条精选动态，涵盖 {', '.join(list(by_channel.keys())[:4])} 等来源。"
-        if day_items
-        else "当日暂无已转发的消息记录，转发消息到达后将自动汇总于此。"
+        f"本时段（{w_info['window_label']}）共收录来自 {len(by_channel)} 个频道的 {len(window_items)} 条动态，涵盖 {', '.join(list(by_channel.keys())[:4])} 等来源。"
+        if window_items
+        else f"本时段（{w_info['window_label']}）暂无已转发消息记录，新消息到达或定时任务触发后将自动汇总于此。"
     )
 
     return {
         "id": 0,
         "briefing_date": date_str,
-        "title": f"{date_str} 每日情报简报",
+        "edition": ed,
+        "edition_label": meta["full_label"],
+        "edition_short": meta["label"],
+        "edition_subtitle": meta["subtitle"],
+        "window_start": w_info["window_start"],
+        "window_end": w_info["window_end"],
+        "window_label": w_info["window_label"],
+        "title": f"{date_str} {meta['full_label']}",
         "lead": lead,
-        "content": "\n\n".join(sections) if sections else "当日暂无可汇总内容。",
+        "content": "\n\n".join(sections) if sections else f"本时段（{w_info['window_label']}）暂无可汇总内容。",
         "highlights": highlights[:5],
         "source_count": len(by_channel),
-        "message_count": len(day_items),
+        "message_count": len(window_items),
         "model_used": "自动结构化摘要",
         "rule_id": None,
+        "emailed_at": None,
+        "emailed_count": 0,
         "created_at": date_str,
         "is_auto_preview": True,
     }
 
 
+def _filter_items_for_briefing_window(
+    all_items: List[Dict[str, Any]],
+    window_info: Dict[str, Any],
+    channel: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    start_utc = window_info["start_utc_str"]
+    end_utc = window_info["end_utc_str"]
+    matched = [
+        it
+        for it in all_items
+        if start_utc <= str(it.get("sort_key") or "") < end_utc
+    ]
+    if channel and channel.strip():
+        target_ch = channel.strip()
+        matched = [it for it in matched if it["source_channel"] == target_ch]
+    return matched
+
+
 @api_router.get("/public/briefings")
 def get_public_briefings(
     date: Optional[str] = None,
+    edition: Optional[str] = None,
     user: Optional[User] = Depends(get_optional_user),
 ):
     site = _ensure_feed_access(user)
     tz = pytz.timezone(DEFAULT_TIMEZONE)
-    today_str = datetime.now(tz).strftime("%Y-%m-%d")
+    now_local = datetime.now(tz)
+    today_str = now_local.strftime("%Y-%m-%d")
+    morning_time = str(site.get("briefing_morning_time") or "07:00")
+    evening_time = str(site.get("briefing_evening_time") or "19:00")
 
     session = get_session()
     try:
         rows = (
             session.query(DailyBriefing)
             .order_by(desc(DailyBriefing.briefing_date), desc(DailyBriefing.id))
-            .limit(90)
+            .limit(180)
             .all()
         )
         date_set = {today_str}
@@ -3605,24 +3810,49 @@ def get_public_briefings(
             date_set.add(r.briefing_date)
 
         all_stream = _collect_stream_entries(session)
-        for it in all_stream[:200]:
+        for it in all_stream[:300]:
             if it["created_date"]:
                 date_set.add(it["created_date"])
 
-        dates = sorted(date_set, reverse=True)[:30]
+        dates = sorted(date_set, reverse=True)[:45]
         target_date = (date or "").strip() or (rows[0].briefing_date if rows else today_str)
 
         day_briefings = [_serialize_briefing(r) for r in rows if r.briefing_date == target_date]
-        if day_briefings:
-            current = day_briefings[0]
+        by_edition: Dict[str, Dict[str, Any]] = {}
+        for b in day_briefings:
+            ed = b["edition"]
+            if ed not in by_edition:
+                by_edition[ed] = b
+
+        editions_available = {
+            "morning": "morning" in by_edition,
+            "evening": "evening" in by_edition,
+        }
+
+        if edition and edition.strip():
+            selected_edition = normalize_edition(edition)
         else:
-            day_items = [it for it in all_stream if it["created_date"] == target_date]
-            current = _build_heuristic_briefing(target_date, day_items)
+            # Prefer evening if available (or after 19:00), else morning if available, else current time-of-day
+            if "evening" in by_edition and (target_date != today_str or now_local.hour >= 19 or "morning" not in by_edition):
+                selected_edition = "evening"
+            elif "morning" in by_edition:
+                selected_edition = "morning"
+            else:
+                selected_edition = "evening" if now_local.hour >= 19 else "morning"
+
+        if selected_edition in by_edition:
+            current = by_edition[selected_edition]
+        else:
+            w_info = compute_briefing_window(target_date, selected_edition, morning_time, evening_time)
+            window_items = _filter_items_for_briefing_window(all_stream, w_info)
+            current = _build_heuristic_briefing(target_date, window_items, selected_edition, w_info)
 
         return {
-            "site": site,
+            "site": _enrich_site_settings(site),
             "today": today_str,
             "selected_date": target_date,
+            "selected_edition": selected_edition,
+            "editions_available": editions_available,
             "dates": dates,
             "current": current,
             "briefings": day_briefings,
@@ -3633,50 +3863,54 @@ def get_public_briefings(
 
 async def generate_and_store_daily_briefing(
     target_date: Optional[str] = None,
+    edition: Optional[str] = None,
     model: Optional[str] = None,
     channel: Optional[str] = None,
     raise_if_empty: bool = True,
+    send_email_flag: bool = False,
+    trigger_type: str = "manual",
 ) -> Optional[Dict[str, Any]]:
+    cfg = _load_site_settings()
     tz = pytz.timezone(DEFAULT_TIMEZONE)
-    today_str = datetime.now(tz).strftime("%Y-%m-%d")
+    now_local = datetime.now(tz)
+    today_str = now_local.strftime("%Y-%m-%d")
     resolved_date = (target_date or "").strip() or today_str
+    resolved_edition = normalize_edition(edition, default="evening" if now_local.hour >= 15 else "morning")
+    meta = EDITION_META[resolved_edition]
+
+    morning_time = str(cfg.get("briefing_morning_time") or "07:00")
+    evening_time = str(cfg.get("briefing_evening_time") or "19:00")
+    window_info = compute_briefing_window(resolved_date, resolved_edition, morning_time, evening_time)
+
     target_channel = (channel or "").strip() or None
-    requested_model = (model or "").strip() or get_effective_default_model()
+    requested_model = (model or "").strip() or (cfg.get("briefing_model") or "").strip() or get_effective_default_model()
 
     session = get_session()
     try:
         all_items = _collect_stream_entries(session)
-        day_items = [it for it in all_items if it["created_date"] == resolved_date]
-        if not day_items and resolved_date == today_str:
-            day_items = all_items[:40]
-        if target_channel:
-            day_items = [it for it in day_items if it["source_channel"] == target_channel]
+        window_items = _filter_items_for_briefing_window(all_items, window_info, channel=target_channel)
 
-        if not day_items:
+        if not window_items:
             if raise_if_empty:
-                raise HTTPException(status_code=400, detail=f"{resolved_date} 暂无已转发消息可供生成简报")
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{resolved_date} {meta['full_label']}收录时段（{window_info['window_label']}）暂无已转发消息",
+                )
             return None
 
-        channels_used = sorted({it["source_channel"] for it in day_items})
+        channels_used = sorted({it["source_channel"] for it in window_items})
         digest_input_lines = []
-        for idx, it in enumerate(day_items[:60], 1):
-            body = _strip_markdown_for_preview(it["content"])[:360]
-            digest_input_lines.append(f"[{idx}] ({it['source_channel']} · {it['created_time']}) {body}")
+        for idx, it in enumerate(window_items[:80], 1):
+            body = _strip_markdown_for_preview(it["content"])[:420]
+            digest_input_lines.append(f"[{idx}] ({it['source_channel']} · {it['created_display']}) {body}")
         digest_input = "\n".join(digest_input_lines)
 
-        prompt = (
-            "你是一位极其克制、专业、注重信息密度的中文科技与资讯编辑（类似 Monocle / 澎湃早报 / 精品情报周刊风格）。\n"
-            f"请根据 {resolved_date} 收集到的多频道消息，撰写一份优雅清晰的每日简报。\n"
-            "请严格返回合法 JSON 对象（不要输出 Markdown 代码块以外的额外文字），结构如下：\n"
-            "{\n"
-            '  "title": "不超过24字的精炼中文刊头标题（勿堆砌感叹号）",\n'
-            '  "lead": "1~2句导语，概括今日最值得关注的主线（不超过80字）",\n'
-            '  "highlights": [\n'
-            '    {"topic": "简短主题词(4-10字)", "summary": "一句高信息密度要点(不超过60字)", "channel": "来源频道名"}\n'
-            "  ],\n"
-            '  "content": "按主题分节的 Markdown 正文（使用 ### 节标题 与 - 列表项，行文克制、去水、保留关键事实与数据）"\n'
-            "}\n"
-            "highlights 精选 3 到 5 条核心要闻。"
+        custom_prompt = str(cfg.get(f"briefing_{resolved_edition}_prompt") or "").strip()
+        prompt = build_briefing_ai_prompt(
+            edition=resolved_edition,
+            resolved_date=resolved_date,
+            window_label=window_info["window_label"],
+            custom_prompt=custom_prompt,
         )
 
         title = ""
@@ -3700,11 +3934,12 @@ async def generate_and_store_daily_briefing(
                 else (re.search(r"\{.*\}", raw, flags=re.S).group(0) if re.search(r"\{.*\}", raw, flags=re.S) else "")
             )
             parsed = json.loads(candidate) if candidate else {}
-            title = str(parsed.get("title") or f"{resolved_date} 每日情报简报").strip()
+            title = str(parsed.get("title") or f"{resolved_date} {meta['full_label']}").strip()
             lead = str(parsed.get("lead") or "").strip()
             if isinstance(parsed.get("highlights"), list):
                 highlights = [
                     {
+                        "tag": str(h.get("tag") or "").strip()[:16],
                         "topic": str(h.get("topic") or "").strip(),
                         "summary": str(h.get("summary") or "").strip(),
                         "channel": str(h.get("channel") or "").strip(),
@@ -3714,8 +3949,8 @@ async def generate_and_store_daily_briefing(
                 ][:6]
             content = str(parsed.get("content") or raw).strip()
         except Exception as ai_err:
-            logger.info(f"AI 生成每日简报降级为结构化摘要: {ai_err}")
-            fallback = _build_heuristic_briefing(resolved_date, day_items)
+            logger.info(f"AI 生成{meta['full_label']}降级为结构化摘要: {ai_err}")
+            fallback = _build_heuristic_briefing(resolved_date, window_items, resolved_edition, window_info)
             title = fallback["title"]
             lead = fallback["lead"]
             highlights = fallback["highlights"]
@@ -3724,86 +3959,153 @@ async def generate_and_store_daily_briefing(
 
         row = DailyBriefing(
             briefing_date=resolved_date,
+            edition=resolved_edition,
+            window_start=window_info["window_start"],
+            window_end=window_info["window_end"],
             title=title,
             lead=lead,
             content=content,
             highlights_json=json.dumps(highlights, ensure_ascii=False),
             source_count=len(channels_used),
-            message_count=len(day_items),
+            message_count=len(window_items),
             model_used=model_used,
             rule_id=None,
+            emailed_at=None,
+            emailed_count=0,
             created_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
         )
         session.add(row)
         session.commit()
-        return _serialize_briefing(row)
+        briefing_id = row.id
+        serialized = _serialize_briefing(row)
     finally:
         session.close()
 
+    if send_email_flag:
+        try:
+            delivery = await dispatch_briefing_emails(
+                briefing_id=briefing_id,
+                site_title=cfg.get("title") or "Signal",
+                site_url=WEB_SITE_URL or "",
+                trigger_type=trigger_type,
+            )
+            serialized["email_delivery"] = delivery
+            if delivery.get("sent_count"):
+                serialized["emailed_count"] = int(delivery["sent_count"])
+        except Exception as mail_err:
+            logger.warning(f"{meta['full_label']}自动邮件推送异常: {mail_err}")
+            serialized["email_delivery"] = {"skipped": True, "reason": str(mail_err)[:160]}
 
-async def run_daily_briefing_scheduler_tick() -> None:
-    """Check whether today's scheduled daily briefing (default 19:00) is due and generate it once."""
-    cfg = _load_site_settings()
-    if not cfg.get("briefing_auto_enabled", True):
+    return serialized
+
+
+async def _run_scheduled_edition_if_due(cfg: Dict[str, Any], edition: str, now: datetime) -> None:
+    ed = normalize_edition(edition)
+    meta = EDITION_META[ed]
+    if not cfg.get(f"briefing_{ed}_enabled", True):
         return
 
-    sched = _validate_hhmm(str(cfg.get("briefing_schedule_time") or "19:00"))
+    fallback = "07:00" if ed == "morning" else "19:00"
+    sched = _validate_hhmm(str(cfg.get(f"briefing_{ed}_time") or fallback), fallback=fallback)
     hh, mm = (int(x) for x in sched.split(":"))
-    tz = pytz.timezone(DEFAULT_TIMEZONE)
-    now = datetime.now(tz)
     today_str = now.strftime("%Y-%m-%d")
 
-    if cfg.get("briefing_last_run_date") == today_str:
+    if cfg.get(f"briefing_{ed}_last_run_date") == today_str:
         return
 
     scheduled_dt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if now < scheduled_dt:
+    # Only auto-run within [scheduled_dt, scheduled_dt + 2h] so deploying at 20:00 never fires a stale 07:00 morning email
+    if not (scheduled_dt <= now <= scheduled_dt + timedelta(hours=2)):
         return
 
-    # Mark today's date before running to guarantee single execution per day
+    # Guard against duplicate DB generation if already created today for this edition
+    session = get_session()
+    try:
+        exists_today = (
+            session.query(DailyBriefing)
+            .filter(DailyBriefing.briefing_date == today_str, DailyBriefing.edition == ed)
+            .first()
+        )
+    finally:
+        session.close()
+
+    if exists_today is not None:
+        _save_site_settings(
+            {
+                f"briefing_{ed}_last_run_date": today_str,
+                f"briefing_{ed}_last_run_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+                f"briefing_{ed}_last_status": f"今日{meta['label']}已存在：{exists_today.title}",
+            }
+        )
+        return
+
     now_disp = now.strftime("%Y-%m-%d %H:%M:%S")
     _save_site_settings(
         {
-            "briefing_last_run_date": today_str,
-            "briefing_last_run_at": now_disp,
-            "briefing_last_status": "正在生成...",
+            f"briefing_{ed}_last_run_date": today_str,
+            f"briefing_{ed}_last_run_at": now_disp,
+            f"briefing_{ed}_last_status": f"正在生成今日{meta['label']}...",
         }
     )
 
+    auto_send = bool(cfg.get("briefing_email_auto_send", True)) and is_email_delivery_configured()
     try:
         briefing = await generate_and_store_daily_briefing(
             target_date=today_str,
+            edition=ed,
             model=cfg.get("briefing_model") or None,
             raise_if_empty=False,
+            send_email_flag=auto_send,
+            trigger_type="auto",
         )
         if briefing:
-            status_msg = f"已自动更新：{briefing['title']}（{briefing['model_used']}）"
-            logger.info(f"每日简报定时任务完成 ({sched}): {briefing['title']}")
+            mail_note = ""
+            delivery = briefing.get("email_delivery") or {}
+            if auto_send and not delivery.get("skipped"):
+                mail_note = f"；已邮件推送 {delivery.get('sent_count', 0)}/{delivery.get('total_recipients', 0)} 人"
+            status_msg = f"已自动更新：{briefing['title']}（{briefing['model_used']}）{mail_note}"
+            logger.info(f"{meta['full_label']}定时任务完成 ({sched}): {briefing['title']}{mail_note}")
         else:
-            status_msg = f"{today_str} 暂无消息，已跳过"
-            logger.info(f"每日简报定时任务 ({sched}): {status_msg}")
-        _save_site_settings(
-            {
-                "briefing_last_run_date": today_str,
-                "briefing_last_run_at": datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S"),
-                "briefing_last_status": status_msg,
-            }
-        )
+            status_msg = f"{today_str} {meta['label']}时段暂无消息，已跳过"
+            logger.info(f"{meta['full_label']}定时任务 ({sched}): {status_msg}")
+
+        patch = {
+            f"briefing_{ed}_last_run_date": today_str,
+            f"briefing_{ed}_last_run_at": datetime.now(now.tzinfo).strftime("%Y-%m-%d %H:%M:%S"),
+            f"briefing_{ed}_last_status": status_msg,
+        }
+        if ed == "evening":
+            patch["briefing_last_run_date"] = today_str
+            patch["briefing_last_run_at"] = patch["briefing_evening_last_run_at"]
+            patch["briefing_last_status"] = status_msg
+        _save_site_settings(patch)
     except Exception as exc:
-        logger.error(f"每日简报定时任务执行失败: {exc}")
+        logger.error(f"{meta['full_label']}定时任务执行失败: {exc}")
         _save_site_settings(
             {
-                "briefing_last_run_date": today_str,
-                "briefing_last_run_at": datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S"),
-                "briefing_last_status": f"执行异常：{str(exc)[:100]}",
+                f"briefing_{ed}_last_run_date": today_str,
+                f"briefing_{ed}_last_run_at": datetime.now(now.tzinfo).strftime("%Y-%m-%d %H:%M:%S"),
+                f"briefing_{ed}_last_status": f"执行异常：{str(exc)[:100]}",
             }
         )
+
+
+async def run_daily_briefing_scheduler_tick() -> None:
+    """Check whether today's Morning (07:00) or Evening (19:00) briefing is due."""
+    cfg = _load_site_settings()
+    if not cfg.get("briefing_auto_enabled", True):
+        return
+    tz = pytz.timezone(DEFAULT_TIMEZONE)
+    now = datetime.now(tz)
+    await _run_scheduled_edition_if_due(cfg, "morning", now)
+    # Reload fresh config between checks
+    cfg = _load_site_settings()
+    await _run_scheduled_edition_if_due(cfg, "evening", now)
 
 
 async def daily_briefing_scheduler_loop() -> None:
-    """Background asyncio loop that checks every 30s to trigger the daily 19:00 briefing update."""
-    logger.info(f"每日简报定时更新器已启动（时区: {DEFAULT_TIMEZONE}，默认每日 19:00）")
-    # Short initial delay so DB & startup finish cleanly
+    """Background asyncio loop that checks every 30s for Morning (07:00) & Evening (19:00) briefings."""
+    logger.info(f"每日早晚报定时更新器已启动（时区: {DEFAULT_TIMEZONE}，默认早报 07:00 / 晚报 19:00）")
     await asyncio.sleep(5)
     while True:
         try:
@@ -3811,8 +4113,16 @@ async def daily_briefing_scheduler_loop() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.debug(f"每日简报定时检查异常: {e}")
+            logger.debug(f"每日早晚报定时检查异常: {e}")
         await asyncio.sleep(30)
+
+
+@api_router.get("/briefings/default-prompts")
+def get_default_briefing_prompts(user: User = Depends(require_user)):
+    return {
+        "morning": DEFAULT_MORNING_PROMPT,
+        "evening": DEFAULT_EVENING_PROMPT,
+    }
 
 
 @api_router.post("/briefings/generate")
@@ -3820,23 +4130,60 @@ async def generate_daily_briefing(
     payload: Optional[BriefingGenerateRequest] = None,
     user: User = Depends(require_user),
 ):
+    tz = pytz.timezone(DEFAULT_TIMEZONE)
+    now = datetime.now(tz)
+    ed = normalize_edition(payload.edition if payload else None, default="evening" if now.hour >= 15 else "morning")
     briefing = await generate_and_store_daily_briefing(
         target_date=payload.date if payload else None,
+        edition=ed,
         model=payload.model if payload else None,
         channel=payload.channel if payload else None,
         raise_if_empty=True,
+        send_email_flag=bool(payload.send_email) if payload else False,
+        trigger_type="manual",
     )
-    tz = pytz.timezone(DEFAULT_TIMEZONE)
-    now = datetime.now(tz)
     if briefing and briefing.get("briefing_date") == now.strftime("%Y-%m-%d"):
-        _save_site_settings(
-            {
-                "briefing_last_run_date": briefing["briefing_date"],
-                "briefing_last_run_at": now.strftime("%Y-%m-%d %H:%M:%S"),
-                "briefing_last_status": f"手动更新：{briefing['title']}",
-            }
-        )
+        status_msg = f"手动更新：{briefing['title']}"
+        delivery = briefing.get("email_delivery") or {}
+        if delivery and not delivery.get("skipped"):
+            status_msg += f"（已推送 {delivery.get('sent_count', 0)}/{delivery.get('total_recipients', 0)} 人）"
+        patch = {
+            f"briefing_{ed}_last_run_date": briefing["briefing_date"],
+            f"briefing_{ed}_last_run_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+            f"briefing_{ed}_last_status": status_msg,
+        }
+        if ed == "evening":
+            patch["briefing_last_run_date"] = briefing["briefing_date"]
+            patch["briefing_last_run_at"] = patch["briefing_evening_last_run_at"]
+            patch["briefing_last_status"] = status_msg
+        _save_site_settings(patch)
     return {"success": True, "briefing": briefing}
+
+
+@api_router.post("/briefings/{briefing_id}/send-email")
+async def send_briefing_email_endpoint(
+    briefing_id: int,
+    payload: Optional[BriefingEmailSendRequest] = None,
+    user: User = Depends(require_user),
+):
+    cfg = _load_site_settings()
+    test_addr = (payload.test_email or "").strip() if payload else ""
+    try:
+        result = await dispatch_briefing_emails(
+            briefing_id=briefing_id,
+            site_title=cfg.get("title") or "Signal",
+            site_url=WEB_SITE_URL or "",
+            trigger_type="test" if test_addr else "manual",
+            test_email=test_addr or None,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"发送简报邮件失败: {str(e)[:180]}")
+
+    if result.get("skipped"):
+        raise HTTPException(status_code=400, detail=result.get("reason") or "未满足邮件推送条件")
+    return {"success": True, "delivery": result}
 
 
 @api_router.delete("/briefings/{briefing_id}")
@@ -3847,6 +4194,388 @@ def delete_briefing(briefing_id: int, user: User = Depends(require_user)):
         if not row:
             raise HTTPException(status_code=404, detail="简报记录不存在")
         session.delete(row)
+        session.commit()
+        return {"success": True}
+    finally:
+        session.close()
+
+
+# -------------------- User Email Subscriptions & RFC 8058 Unsubscribe --------------------
+
+@api_router.put("/me/subscriptions")
+def update_my_subscriptions(
+    payload: UserSubscriptionUpdate,
+    user: User = Depends(require_authenticated_user),
+):
+    session = get_session()
+    try:
+        db_user = session.query(User).filter(User.id == user.id).first()
+        if not db_user:
+            raise HTTPException(status_code=404, detail="账号不存在")
+        if payload.briefing_morning is not None:
+            db_user.briefing_morning = bool(payload.briefing_morning)
+        if payload.briefing_evening is not None:
+            db_user.briefing_evening = bool(payload.briefing_evening)
+        if payload.display_name is not None and payload.display_name.strip():
+            db_user.display_name = payload.display_name.strip()[:48]
+        if not getattr(db_user, "unsubscribe_token", None):
+            db_user.unsubscribe_token = secrets.token_urlsafe(24)
+        session.commit()
+        return {"success": True, **_serialize_user_auth(db_user, True)}
+    finally:
+        session.close()
+
+
+def _apply_subscription_token_change(token: str, scope: str, subscribe: bool) -> Tuple[bool, str]:
+    clean_tok = (token or "").strip()
+    clean_scope = (scope or "all").strip().lower()
+    if clean_scope not in ("all", "morning", "evening"):
+        clean_scope = "all"
+    if not clean_tok or len(clean_tok) < 12:
+        return False, "退订凭证无效或已过期，请直接登录站点在账号中心管理订阅偏好。"
+
+    session = get_session()
+    try:
+        u = session.query(User).filter(User.unsubscribe_token == clean_tok).first()
+        if not u:
+            return False, "未找到对应的订阅记录，链接可能已失效或账号已注销。"
+
+        if clean_scope == "morning":
+            u.briefing_morning = subscribe
+            label = "每日早报（07:00）"
+        elif clean_scope == "evening":
+            u.briefing_evening = subscribe
+            label = "每日晚报（19:00）"
+        else:
+            u.briefing_morning = subscribe
+            u.briefing_evening = subscribe
+            label = "全部早报与晚报"
+
+        session.commit()
+        masked_email = u.email or u.username
+        if subscribe:
+            return True, f"已为 {masked_email} 恢复订阅「{label}」邮件推送，您可随时在邮件底部或账号中心再次退订。"
+        return True, f"已为 {masked_email} 取消「{label}」邮件推送，后续将不再向该邮箱发送对应期刊。"
+    finally:
+        session.close()
+
+
+@api_router.get("/public/unsubscribe", response_class=HTMLResponse)
+def public_unsubscribe_get(token: str = "", scope: str = "all"):
+    site = _load_site_settings()
+    ok, msg = _apply_subscription_token_change(token, scope, subscribe=False)
+    page = render_unsubscribe_html(
+        site_title=site.get("title") or "Signal",
+        site_url=WEB_SITE_URL or "/",
+        token=token,
+        scope=scope,
+        ok=ok,
+        message=msg,
+        can_resubscribe=ok,
+    )
+    return HTMLResponse(content=page, status_code=200 if ok else 400)
+
+
+async def _extract_token_and_scope(request: Request, token: str, scope: str) -> Tuple[str, str]:
+    tok = (token or "").strip()
+    sc = (scope or "").strip()
+    if tok and sc:
+        return tok, sc
+    try:
+        raw_body = (await request.body()).decode("utf-8", errors="ignore").strip()
+        if raw_body:
+            ct = (request.headers.get("content-type") or "").lower()
+            if "application/json" in ct or raw_body.startswith("{"):
+                data = json.loads(raw_body)
+                if isinstance(data, dict):
+                    tok = tok or str(data.get("token") or "").strip()
+                    sc = sc or str(data.get("scope") or "").strip()
+            else:
+                from urllib.parse import parse_qs
+
+                parsed = parse_qs(raw_body, keep_blank_values=False)
+                tok = tok or (parsed.get("token", [""])[0] or "").strip()
+                sc = sc or (parsed.get("scope", [""])[0] or "").strip()
+    except Exception:
+        pass
+    return tok, sc or "all"
+
+
+@api_router.post("/public/unsubscribe")
+async def public_unsubscribe_post(request: Request, token: str = "", scope: str = "all"):
+    """RFC 8058 One-Click List-Unsubscribe POST endpoint (supports query, form-urlencoded, and JSON)."""
+    tok, sc = await _extract_token_and_scope(request, token, scope)
+    ok, msg = _apply_subscription_token_change(tok, sc, subscribe=False)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"success": True, "message": msg}
+
+
+@api_router.post("/public/resubscribe", response_class=HTMLResponse)
+async def public_resubscribe_post(request: Request, token: str = "", scope: str = "all"):
+    tok, sc = await _extract_token_and_scope(request, token, scope)
+    site = _load_site_settings()
+    ok, msg = _apply_subscription_token_change(tok, sc, subscribe=True)
+    page = render_unsubscribe_html(
+        site_title=site.get("title") or "Signal",
+        site_url=WEB_SITE_URL or "/",
+        token=tok,
+        scope=sc,
+        ok=ok,
+        message=msg,
+        can_resubscribe=False,
+    )
+    return HTMLResponse(content=page, status_code=200 if ok else 400)
+
+
+# -------------------- Admin User Dashboard --------------------
+
+@api_router.get("/admin/users")
+def admin_list_users(
+    q: Optional[str] = None,
+    role: Optional[str] = None,
+    verified: Optional[str] = None,
+    subscribed: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 20,
+    user: User = Depends(require_user),
+):
+    session = get_session()
+    try:
+        all_users = session.query(User).order_by(desc(User.id)).all()
+
+        # Bookmark counts per user
+        bm_rows = (
+            session.query(UserBookmark.user_id, func.count(UserBookmark.id))
+            .group_by(UserBookmark.user_id)
+            .all()
+        )
+        bm_map = {uid: int(cnt) for uid, cnt in bm_rows}
+
+        # Summary KPIs across all users
+        total_users = len(all_users)
+        admin_count = sum(1 for u in all_users if (u.role or "admin") == "admin")
+        reader_count = total_users - admin_count
+        verified_email_count = sum(1 for u in all_users if u.email and u.email_verified)
+        disabled_count = sum(1 for u in all_users if getattr(u, "is_disabled", False))
+
+        def _is_active_sub(u: User, ed: str) -> bool:
+            if getattr(u, "is_disabled", False) or not (u.email and u.email_verified):
+                return False
+            return bool(getattr(u, f"briefing_{ed}", True))
+
+        morning_subscribers = sum(1 for u in all_users if _is_active_sub(u, "morning"))
+        evening_subscribers = sum(1 for u in all_users if _is_active_sub(u, "evening"))
+        active_subscribers = sum(
+            1 for u in all_users if _is_active_sub(u, "morning") or _is_active_sub(u, "evening")
+        )
+
+        # Filtering
+        filtered = all_users
+        if role in ("admin", "reader"):
+            filtered = [u for u in filtered if (u.role or "admin") == role]
+        if verified == "yes":
+            filtered = [u for u in filtered if u.email and u.email_verified]
+        elif verified == "no":
+            filtered = [u for u in filtered if not (u.email and u.email_verified)]
+        if subscribed == "morning":
+            filtered = [u for u in filtered if _is_active_sub(u, "morning")]
+        elif subscribed == "evening":
+            filtered = [u for u in filtered if _is_active_sub(u, "evening")]
+        elif subscribed == "any":
+            filtered = [u for u in filtered if _is_active_sub(u, "morning") or _is_active_sub(u, "evening")]
+        elif subscribed == "none":
+            filtered = [u for u in filtered if not (_is_active_sub(u, "morning") or _is_active_sub(u, "evening"))]
+
+        if q and q.strip():
+            needle = q.strip().lower()
+            filtered = [
+                u
+                for u in filtered
+                if needle in (u.username or "").lower()
+                or needle in (u.display_name or "").lower()
+                or needle in (u.email or "").lower()
+            ]
+
+        total_filtered = len(filtered)
+        page = max(1, page)
+        page_size = max(1, min(100, page_size))
+        start = (page - 1) * page_size
+        page_users = filtered[start : start + page_size]
+
+        serialized_users = []
+        for u in page_users:
+            created_disp = _utc_str_to_local_parts(u.created_at)["display"] if u.created_at else None
+            last_login_disp = (
+                _utc_str_to_local_parts(u.last_login_at)["display"]
+                if getattr(u, "last_login_at", None)
+                else None
+            )
+            serialized_users.append(
+                {
+                    "id": u.id,
+                    "username": u.username,
+                    "display_name": u.display_name or u.username,
+                    "email": u.email or "",
+                    "email_verified": bool(u.email_verified),
+                    "role": u.role or "admin",
+                    "is_disabled": bool(getattr(u, "is_disabled", False)),
+                    "briefing_morning": bool(getattr(u, "briefing_morning", True)),
+                    "briefing_evening": bool(getattr(u, "briefing_evening", True)),
+                    "bookmark_count": bm_map.get(u.id, 0),
+                    "created_at": created_disp,
+                    "last_login_at": last_login_disp,
+                    "is_self": u.id == user.id,
+                }
+            )
+
+        # Recent email delivery logs & 30d delivery stats
+        cutoff_30d = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+        recent_logs = (
+            session.query(BriefingDeliveryLog)
+            .order_by(desc(BriefingDeliveryLog.id))
+            .limit(25)
+            .all()
+        )
+        logs_30d = (
+            session.query(BriefingDeliveryLog)
+            .filter(BriefingDeliveryLog.created_at >= cutoff_30d)
+            .all()
+        )
+        sent_30d = sum(int(l.sent_count or 0) for l in logs_30d)
+        failed_30d = sum(int(l.failed_count or 0) for l in logs_30d)
+
+        # Latest morning & evening briefings for quick admin dispatch
+        latest_briefings = []
+        for ed in ("morning", "evening"):
+            b_row = (
+                session.query(DailyBriefing)
+                .filter(DailyBriefing.edition == ed)
+                .order_by(desc(DailyBriefing.briefing_date), desc(DailyBriefing.id))
+                .first()
+            )
+            if b_row:
+                latest_briefings.append(
+                    {
+                        "id": b_row.id,
+                        "briefing_date": b_row.briefing_date,
+                        "edition": ed,
+                        "edition_label": EDITION_META[ed]["full_label"],
+                        "title": b_row.title,
+                        "emailed_at": _utc_str_to_local_parts(b_row.emailed_at)["display"] if b_row.emailed_at else None,
+                        "emailed_count": int(b_row.emailed_count or 0),
+                    }
+                )
+
+        return {
+            "summary": {
+                "total_users": total_users,
+                "admin_count": admin_count,
+                "reader_count": reader_count,
+                "verified_email_count": verified_email_count,
+                "disabled_count": disabled_count,
+                "morning_subscribers": morning_subscribers,
+                "evening_subscribers": evening_subscribers,
+                "active_subscribers": active_subscribers,
+                "email_configured": is_email_delivery_configured(),
+                "sent_30d": sent_30d,
+                "failed_30d": failed_30d,
+                "batches_30d": len(logs_30d),
+            },
+            "items": serialized_users,
+            "total": total_filtered,
+            "page": page,
+            "page_size": page_size,
+            "delivery_logs": [
+                {
+                    "id": l.id,
+                    "briefing_id": l.briefing_id,
+                    "briefing_date": l.briefing_date,
+                    "edition": l.edition,
+                    "edition_label": EDITION_META.get(l.edition, EDITION_META["evening"])["label"],
+                    "trigger_type": l.trigger_type,
+                    "total_recipients": int(l.total_recipients or 0),
+                    "sent_count": int(l.sent_count or 0),
+                    "failed_count": int(l.failed_count or 0),
+                    "error_summary": l.error_summary or "",
+                    "created_at": _utc_str_to_local_parts(l.created_at)["display"],
+                }
+                for l in recent_logs
+            ],
+            "latest_briefings": latest_briefings,
+        }
+    finally:
+        session.close()
+
+
+@api_router.patch("/admin/users/{user_id}")
+def admin_update_user(
+    user_id: int,
+    payload: AdminUserUpdate,
+    admin_user: User = Depends(require_user),
+):
+    session = get_session()
+    try:
+        target = session.query(User).filter(User.id == user_id).first()
+        if not target:
+            raise HTTPException(status_code=404, detail="用户不存在")
+
+        active_admins = (
+            session.query(User)
+            .filter(
+                (User.role == "admin") | (User.role.is_(None)),
+                (User.is_disabled == False) | (User.is_disabled.is_(None)),  # noqa: E712
+            )
+            .count()
+        )
+        target_is_admin = (target.role or "admin") == "admin"
+
+        if payload.is_disabled is not None:
+            if target.id == admin_user.id and payload.is_disabled:
+                raise HTTPException(status_code=400, detail="不能禁用当前正在使用的管理员账号")
+            if target_is_admin and payload.is_disabled and active_admins <= 1:
+                raise HTTPException(status_code=400, detail="系统至少需保留一名可用管理员")
+            target.is_disabled = bool(payload.is_disabled)
+
+        if payload.role is not None:
+            new_role = payload.role.strip().lower()
+            if new_role not in ("admin", "reader"):
+                raise HTTPException(status_code=400, detail="角色仅支持 admin 或 reader")
+            if target.id == admin_user.id and new_role != "admin":
+                raise HTTPException(status_code=400, detail="不能将当前登录的管理员降级为普通成员")
+            if target_is_admin and new_role != "admin" and active_admins <= 1:
+                raise HTTPException(status_code=400, detail="系统至少需保留一名管理员")
+            target.role = new_role
+
+        if payload.briefing_morning is not None:
+            target.briefing_morning = bool(payload.briefing_morning)
+        if payload.briefing_evening is not None:
+            target.briefing_evening = bool(payload.briefing_evening)
+        if payload.display_name is not None and payload.display_name.strip():
+            target.display_name = payload.display_name.strip()[:48]
+
+        session.commit()
+        return {"success": True, "id": target.id}
+    finally:
+        session.close()
+
+
+@api_router.delete("/admin/users/{user_id}")
+def admin_delete_user(user_id: int, admin_user: User = Depends(require_user)):
+    session = get_session()
+    try:
+        target = session.query(User).filter(User.id == user_id).first()
+        if not target:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        if target.id == admin_user.id:
+            raise HTTPException(status_code=400, detail="不能删除当前正在登录的管理员账号")
+        if (target.role or "admin") == "admin":
+            admin_cnt = session.query(User).filter((User.role == "admin") | (User.role.is_(None))).count()
+            if admin_cnt <= 1:
+                raise HTTPException(status_code=400, detail="系统至少需保留一名管理员")
+
+        session.query(UserBookmark).filter(UserBookmark.user_id == target.id).delete(synchronize_session=False)
+        session.delete(target)
         session.commit()
         return {"success": True}
     finally:

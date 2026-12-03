@@ -284,6 +284,11 @@ class User(Base):
     role = Column(String(16), default='admin')  # 'admin' | 'reader'
     display_name = Column(String(64), nullable=True)
     created_at = Column(String, nullable=True)
+    last_login_at = Column(String, nullable=True)
+    is_disabled = Column(Boolean, default=False)
+    briefing_morning = Column(Boolean, default=True)
+    briefing_evening = Column(Boolean, default=True)
+    unsubscribe_token = Column(String(64), nullable=True, index=True)
 
 
 class EmailVerificationCode(Base):
@@ -358,19 +363,40 @@ class ForwardedMessageMapping(Base):
 
 
 class DailyBriefing(Base):
-    """每日简报存档（自动总结 + 手动生成）"""
+    """每日早报 / 晚报存档（自动总结 + 手动生成）"""
     __tablename__ = 'daily_briefings'
 
     id = Column(Integer, primary_key=True)
     briefing_date = Column(String(16), nullable=False, index=True)  # YYYY-MM-DD
+    edition = Column(String(16), default='evening', index=True)  # morning | evening
+    window_start = Column(String(32), nullable=True)  # 本地时间窗口起点 YYYY-MM-DD HH:MM
+    window_end = Column(String(32), nullable=True)  # 本地时间窗口终点 YYYY-MM-DD HH:MM
     title = Column(String, nullable=False)
     lead = Column(String, nullable=True)
     content = Column(String, nullable=False)
-    highlights_json = Column(String, nullable=True)  # JSON array of {topic, summary, channel}
+    highlights_json = Column(String, nullable=True)  # JSON array of {topic, summary, channel, tag?}
     source_count = Column(Integer, default=0)
     message_count = Column(Integer, default=0)
     model_used = Column(String, nullable=True)
     rule_id = Column(Integer, ForeignKey('forward_rules.id', ondelete='SET NULL'), nullable=True)
+    emailed_at = Column(String, nullable=True)
+    emailed_count = Column(Integer, default=0)
+    created_at = Column(String, nullable=False)
+
+
+class BriefingDeliveryLog(Base):
+    """早晚报邮件批量派发记录"""
+    __tablename__ = 'briefing_delivery_logs'
+
+    id = Column(Integer, primary_key=True)
+    briefing_id = Column(Integer, ForeignKey('daily_briefings.id', ondelete='SET NULL'), nullable=True)
+    briefing_date = Column(String(16), nullable=False, index=True)
+    edition = Column(String(16), nullable=False)  # morning | evening
+    trigger_type = Column(String(16), default='auto')  # auto | manual | test
+    total_recipients = Column(Integer, default=0)
+    sent_count = Column(Integer, default=0)
+    failed_count = Column(Integer, default=0)
+    error_summary = Column(String, nullable=True)
     created_at = Column(String, nullable=False)
 
 def migrate_db(engine):
@@ -478,6 +504,10 @@ def migrate_db(engine):
             if 'user_bookmarks' not in existing_tables:
                 logging.info("创建user_bookmarks表...")
                 UserBookmark.__table__.create(engine)
+
+            if 'briefing_delivery_logs' not in existing_tables:
+                logging.info("创建briefing_delivery_logs表...")
+                BriefingDeliveryLog.__table__.create(engine)
                 
     except Exception as e:
         logging.error(f'迁移媒体类型数据时出错: {str(e)}')
@@ -579,7 +609,7 @@ def migrate_db(engine):
                 except Exception as e:
                     logging.error(f'为 forwarded_message_mappings 表添加列 media_urls_json 时出错: {str(e)}')
 
-        # 迁移 users 表新增邮箱认证与角色列（兼容已有管理员账号）
+        # 迁移 users 表新增邮箱认证、角色、早晚报订阅与禁用列（兼容已有管理员账号）
         if 'users' in existing_tables:
             user_columns = {col['name'] for col in inspector.get_columns('users')}
             users_new_columns = {
@@ -588,6 +618,11 @@ def migrate_db(engine):
                 'role': "ALTER TABLE users ADD COLUMN role VARCHAR(16) DEFAULT 'admin'",
                 'display_name': 'ALTER TABLE users ADD COLUMN display_name VARCHAR(64)',
                 'created_at': 'ALTER TABLE users ADD COLUMN created_at VARCHAR',
+                'last_login_at': 'ALTER TABLE users ADD COLUMN last_login_at VARCHAR',
+                'is_disabled': 'ALTER TABLE users ADD COLUMN is_disabled BOOLEAN DEFAULT 0',
+                'briefing_morning': 'ALTER TABLE users ADD COLUMN briefing_morning BOOLEAN DEFAULT 1',
+                'briefing_evening': 'ALTER TABLE users ADD COLUMN briefing_evening BOOLEAN DEFAULT 1',
+                'unsubscribe_token': 'ALTER TABLE users ADD COLUMN unsubscribe_token VARCHAR(64)',
             }
             for column, sql in users_new_columns.items():
                 if column not in user_columns:
@@ -599,6 +634,34 @@ def migrate_db(engine):
                         logging.error(f'为 users 表添加列 {column} 时出错: {str(e)}')
             try:
                 connection.execute(text("UPDATE users SET role = 'admin' WHERE role IS NULL OR role = ''"))
+                connection.execute(text("UPDATE users SET is_disabled = 0 WHERE is_disabled IS NULL"))
+                connection.execute(text("UPDATE users SET briefing_morning = 1 WHERE briefing_morning IS NULL"))
+                connection.execute(text("UPDATE users SET briefing_evening = 1 WHERE briefing_evening IS NULL"))
+                connection.commit()
+            except Exception:
+                pass
+
+        # 迁移 daily_briefings 表新增早晚报版本、时间窗口与邮件派发记录列
+        if 'daily_briefings' in existing_tables:
+            briefing_columns = {col['name'] for col in inspector.get_columns('daily_briefings')}
+            briefings_new_columns = {
+                'edition': "ALTER TABLE daily_briefings ADD COLUMN edition VARCHAR(16) DEFAULT 'evening'",
+                'window_start': 'ALTER TABLE daily_briefings ADD COLUMN window_start VARCHAR(32)',
+                'window_end': 'ALTER TABLE daily_briefings ADD COLUMN window_end VARCHAR(32)',
+                'emailed_at': 'ALTER TABLE daily_briefings ADD COLUMN emailed_at VARCHAR',
+                'emailed_count': 'ALTER TABLE daily_briefings ADD COLUMN emailed_count INTEGER DEFAULT 0',
+            }
+            for column, sql in briefings_new_columns.items():
+                if column not in briefing_columns:
+                    try:
+                        connection.execute(text(sql))
+                        connection.commit()
+                        logging.info(f'已为 daily_briefings 表添加列: {column}')
+                    except Exception as e:
+                        logging.error(f'为 daily_briefings 表添加列 {column} 时出错: {str(e)}')
+            try:
+                connection.execute(text("UPDATE daily_briefings SET edition = 'evening' WHERE edition IS NULL OR edition = ''"))
+                connection.execute(text("UPDATE daily_briefings SET emailed_count = 0 WHERE emailed_count IS NULL"))
                 connection.commit()
             except Exception:
                 pass

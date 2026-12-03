@@ -14,9 +14,11 @@ import {
   Plus,
   Shield,
   ShieldAlert,
+  Users,
   X,
 } from 'lucide-react'
 import { api } from './api'
+import { AdminUsersView } from './components/AdminUsersView'
 import { AIProvidersView } from './components/AIProvidersView'
 import { AuditLogsView } from './components/AuditLogsView'
 import { AuthView } from './components/AuthView'
@@ -40,6 +42,7 @@ type PageKey =
   | 'audit'
   | 'sandbox'
   | 'ai_providers'
+  | 'users'
   | 'chats'
   | 'system'
   | 'settings'
@@ -50,6 +53,7 @@ const PAGE_LABELS: Record<PageKey, string> = {
   audit: 'AI 审查日志',
   sandbox: '规则沙盒',
   ai_providers: 'AI 渠道与认证',
+  users: '用户与订阅看板',
   chats: '聊天管理',
   system: '系统与日志',
   settings: '站点、邮件与安全',
@@ -338,6 +342,7 @@ export default function App() {
       badge: configuredAIProviders > 0 ? configuredAIProviders : undefined,
       badgeCls: 'bg-emerald-50 text-emerald-700',
     },
+    { key: 'users', label: '用户与订阅看板', icon: Users },
     { key: 'chats', label: '聊天管理', icon: MessageSquare },
     { key: 'system', label: '系统与日志', icon: Activity },
     { key: 'settings', label: '站点、邮件与安全', icon: Shield },
@@ -635,6 +640,10 @@ export default function App() {
 
           {page === 'ai_providers' && (
             <AIProvidersView onRefreshWorkspace={loadWorkspaceData} notify={notify} />
+          )}
+
+          {page === 'users' && (
+            <AdminUsersView adminEmail={auth.email} notify={notify} />
           )}
 
           {page === 'chats' && (

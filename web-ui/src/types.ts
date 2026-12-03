@@ -6,6 +6,8 @@ export interface AuthStatus {
   email_verified?: boolean
   role?: 'admin' | 'reader' | null
   display_name?: string | null
+  briefing_morning?: boolean
+  briefing_evening?: boolean
   email_enabled?: boolean
   allow_email_registration?: boolean
   version: string
@@ -372,8 +374,23 @@ export interface SiteSettings {
   subtitle: string
   public_feed: boolean
   briefing_auto_enabled?: boolean
+  briefing_morning_enabled?: boolean
+  briefing_morning_time?: string
+  briefing_evening_enabled?: boolean
+  briefing_evening_time?: string
+  briefing_email_auto_send?: boolean
   briefing_schedule_time?: string
   briefing_model?: string
+  briefing_morning_prompt?: string
+  briefing_evening_prompt?: string
+  briefing_morning_last_run_date?: string
+  briefing_morning_last_run_at?: string
+  briefing_morning_last_status?: string
+  briefing_morning_next_run?: string
+  briefing_evening_last_run_date?: string
+  briefing_evening_last_run_at?: string
+  briefing_evening_last_status?: string
+  briefing_evening_next_run?: string
   briefing_last_run_date?: string
   briefing_last_run_at?: string
   briefing_last_status?: string
@@ -427,14 +444,24 @@ export interface PublicStreamResponse {
 }
 
 export interface BriefingHighlight {
+  tag?: string
   topic: string
   summary: string
   channel: string
 }
 
+export type BriefingEdition = 'morning' | 'evening'
+
 export interface DailyBriefingItem {
   id: number
   briefing_date: string
+  edition?: BriefingEdition
+  edition_label?: string
+  edition_short?: string
+  edition_subtitle?: string
+  window_start?: string
+  window_end?: string
+  window_label?: string
   title: string
   lead: string
   content: string
@@ -443,6 +470,8 @@ export interface DailyBriefingItem {
   message_count: number
   model_used: string
   rule_id: number | null
+  emailed_at?: string | null
+  emailed_count?: number
   created_at: string
   is_auto_preview: boolean
 }
@@ -451,9 +480,79 @@ export interface PublicBriefingsResponse {
   site: SiteSettings
   today: string
   selected_date: string
+  selected_edition: BriefingEdition
+  editions_available: {
+    morning: boolean
+    evening: boolean
+  }
   dates: string[]
   current: DailyBriefingItem
   briefings: DailyBriefingItem[]
+}
+
+export interface AdminUserItem {
+  id: number
+  username: string
+  display_name: string
+  email: string
+  email_verified: boolean
+  role: 'admin' | 'reader'
+  is_disabled: boolean
+  briefing_morning: boolean
+  briefing_evening: boolean
+  bookmark_count: number
+  created_at: string | null
+  last_login_at: string | null
+  is_self: boolean
+}
+
+export interface AdminUsersSummary {
+  total_users: number
+  admin_count: number
+  reader_count: number
+  verified_email_count: number
+  disabled_count: number
+  morning_subscribers: number
+  evening_subscribers: number
+  active_subscribers: number
+  email_configured: boolean
+  sent_30d: number
+  failed_30d: number
+  batches_30d: number
+}
+
+export interface BriefingDeliveryLogItem {
+  id: number
+  briefing_id: number | null
+  briefing_date: string
+  edition: BriefingEdition | string
+  edition_label: string
+  trigger_type: 'auto' | 'manual' | 'test' | string
+  total_recipients: number
+  sent_count: number
+  failed_count: number
+  error_summary: string
+  created_at: string
+}
+
+export interface AdminLatestBriefingItem {
+  id: number
+  briefing_date: string
+  edition: BriefingEdition
+  edition_label: string
+  title: string
+  emailed_at: string | null
+  emailed_count: number
+}
+
+export interface AdminUsersResponse {
+  summary: AdminUsersSummary
+  items: AdminUserItem[]
+  total: number
+  page: number
+  page_size: number
+  delivery_logs: BriefingDeliveryLogItem[]
+  latest_briefings: AdminLatestBriefingItem[]
 }
 
 export type TelegraphNode =
