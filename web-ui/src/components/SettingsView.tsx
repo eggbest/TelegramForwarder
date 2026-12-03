@@ -53,7 +53,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [briefingMorningPrompt, setBriefingMorningPrompt] = useState('')
   const [briefingEveningPrompt, setBriefingEveningPrompt] = useState('')
   const [defaultPrompts, setDefaultPrompts] = useState<{ morning: string; evening: string } | null>(null)
-  const [promptEditorOpen, setPromptEditorOpen] = useState(false)
+  const [activePromptTab, setActivePromptTab] = useState<'morning' | 'evening'>('morning')
+  const [savingPrompts, setSavingPrompts] = useState(false)
   const [briefingMorningNextRun, setBriefingMorningNextRun] = useState('')
   const [briefingMorningLastAt, setBriefingMorningLastAt] = useState('')
   const [briefingMorningLastStatus, setBriefingMorningLastStatus] = useState('')
@@ -178,6 +179,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       notify(err instanceof Error ? err.message : '保存站点设置失败', 'error')
     } finally {
       setSavingSite(false)
+    }
+  }
+
+  const handleSavePromptsOnly = async () => {
+    setSavingPrompts(true)
+    try {
+      await api.updateSiteSettings({
+        briefing_morning_prompt: briefingMorningPrompt.trim(),
+        briefing_evening_prompt: briefingEveningPrompt.trim(),
+      })
+      notify('早报与晚报 AI 编辑提示词已保存')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存简报提示词失败', 'error')
+    } finally {
+      setSavingPrompts(false)
     }
   }
 
@@ -503,85 +519,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">
-                  简报专用 AI 模型（选填，留空复用全局默认）
-                </label>
-                <input
-                  type="text"
-                  value={briefingModel}
-                  onChange={(e) => setBriefingModel(e.target.value)}
-                  placeholder="例如 gpt-6.2-sol / gpt-5.1-codex"
-                  className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-xl bg-white"
-                />
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setPromptEditorOpen((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700"
-                >
-                  <FileText className="w-3.5 h-3.5 text-sky-600" />
-                  {promptEditorOpen ? '收起早晚报 AI 提示词' : '自定义早报 / 晚报 AI 提示词'}
-                </button>
-              </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                简报专用 AI 模型（选填，留空复用全局默认）
+              </label>
+              <input
+                type="text"
+                value={briefingModel}
+                onChange={(e) => setBriefingModel(e.target.value)}
+                placeholder="例如 gpt-6.2-sol / gpt-5.1-codex"
+                className="w-full max-w-md px-3 py-1.5 text-sm border border-slate-300 rounded-xl bg-white"
+              />
             </div>
-
-            {promptEditorOpen && (
-              <div className="space-y-3 pt-2 border-t border-slate-200/80">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-medium text-slate-700">
-                      早报 AI 编辑提示词（留空使用内置专业隔夜早报规范）
-                    </label>
-                    {defaultPrompts && (
-                      <button
-                        type="button"
-                        onClick={() => setBriefingMorningPrompt(defaultPrompts.morning)}
-                        className="inline-flex items-center gap-1 text-[11.5px] text-sky-600 hover:underline"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        载入内置模板
-                      </button>
-                    )}
-                  </div>
-                  <textarea
-                    rows={5}
-                    value={briefingMorningPrompt}
-                    onChange={(e) => setBriefingMorningPrompt(e.target.value)}
-                    placeholder="留空则使用系统内置的专业《每日早报》编辑提示词（严格忠于原文、跨频道去重、四板块结构化 JSON）..."
-                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white leading-relaxed"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-medium text-slate-700">
-                      晚报 AI 编辑提示词（留空使用内置专业日间晚报规范）
-                    </label>
-                    {defaultPrompts && (
-                      <button
-                        type="button"
-                        onClick={() => setBriefingEveningPrompt(defaultPrompts.evening)}
-                        className="inline-flex items-center gap-1 text-[11.5px] text-sky-600 hover:underline"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        载入内置模板
-                      </button>
-                    )}
-                  </div>
-                  <textarea
-                    rows={5}
-                    value={briefingEveningPrompt}
-                    onChange={(e) => setBriefingEveningPrompt(e.target.value)}
-                    placeholder="留空则使用系统内置的专业《每日晚报》编辑提示词..."
-                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white leading-relaxed"
-                  />
-                </div>
-              </div>
-            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -615,6 +564,159 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
         </form>
+      </div>
+
+      {/* Dedicated Always-Visible Briefing AI Prompt Editor Card */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <FileText className="w-4 h-4 text-sky-600" />
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">早报 / 晚报 AI 简报提示词管理</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                自定义早报与晚报的 AI 写作风格、板块结构与输出规则；留空则自动使用内置专业提示词（早报标题自动保留「早报|」前缀）
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 text-xs">
+            <button
+              type="button"
+              onClick={() => setActivePromptTab('morning')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition ${
+                activePromptTab === 'morning'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5 text-amber-500" />
+              早报提示词
+              {briefingMorningPrompt.trim() && (
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActivePromptTab('evening')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition ${
+                activePromptTab === 'evening'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Moon className="w-3.5 h-3.5 text-sky-500" />
+              晚报提示词
+              {briefingEveningPrompt.trim() && (
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {activePromptTab === 'morning' ? (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-600 font-medium">
+                每日早报（{briefingMorningTime}）提示词
+                <span className="ml-2 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-normal">
+                  {briefingMorningPrompt.trim()
+                    ? `自定义（${briefingMorningPrompt.trim().length} 字）`
+                    : '当前使用系统内置专业早报提示词'}
+                </span>
+              </span>
+              <div className="flex items-center gap-3">
+                {defaultPrompts && (
+                  <button
+                    type="button"
+                    onClick={() => setBriefingMorningPrompt(defaultPrompts.morning)}
+                    className="inline-flex items-center gap-1 text-sky-600 hover:underline font-medium"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    载入内置模板以编辑
+                  </button>
+                )}
+                {briefingMorningPrompt.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setBriefingMorningPrompt('')}
+                    className="text-slate-500 hover:text-rose-600"
+                  >
+                    清空恢复内置默认
+                  </button>
+                )}
+              </div>
+            </div>
+            <textarea
+              rows={9}
+              value={briefingMorningPrompt}
+              onChange={(e) => setBriefingMorningPrompt(e.target.value)}
+              placeholder={
+                defaultPrompts?.morning ||
+                '留空则使用系统内置专业《每日早报》提示词（早报|标题、隔夜要闻、四板块结构化 JSON）...'
+              }
+              className="w-full px-3.5 py-2.5 text-xs font-mono border border-slate-300 rounded-xl bg-white leading-relaxed focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+            />
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-600 font-medium">
+                每日晚报（{briefingEveningTime}）提示词
+                <span className="ml-2 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-normal">
+                  {briefingEveningPrompt.trim()
+                    ? `自定义（${briefingEveningPrompt.trim().length} 字）`
+                    : '当前使用系统内置专业晚报提示词'}
+                </span>
+              </span>
+              <div className="flex items-center gap-3">
+                {defaultPrompts && (
+                  <button
+                    type="button"
+                    onClick={() => setBriefingEveningPrompt(defaultPrompts.evening)}
+                    className="inline-flex items-center gap-1 text-sky-600 hover:underline font-medium"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    载入内置模板以编辑
+                  </button>
+                )}
+                {briefingEveningPrompt.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setBriefingEveningPrompt('')}
+                    className="text-slate-500 hover:text-rose-600"
+                  >
+                    清空恢复内置默认
+                  </button>
+                )}
+              </div>
+            </div>
+            <textarea
+              rows={9}
+              value={briefingEveningPrompt}
+              onChange={(e) => setBriefingEveningPrompt(e.target.value)}
+              placeholder={
+                defaultPrompts?.evening ||
+                '留空则使用系统内置专业《每日晚报》提示词...'
+              }
+              className="w-full px-3.5 py-2.5 text-xs font-mono border border-slate-300 rounded-xl bg-white leading-relaxed focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+            />
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <p className="text-[11.5px] text-slate-500">
+            建议保留返回 JSON 结构（title / lead / highlights / content），以便前台刊头、要闻卡片与邮件排版正常解析。
+          </p>
+          <button
+            type="button"
+            disabled={savingPrompts}
+            onClick={handleSavePromptsOnly}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-sm font-medium shrink-0"
+          >
+            <Save className="w-4 h-4" />
+            {savingPrompts ? '保存中...' : '保存简报提示词'}
+          </button>
+        </div>
       </div>
 
       {/* Email Verification & Login (SMTP / Resend) */}

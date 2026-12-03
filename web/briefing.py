@@ -51,7 +51,7 @@ DEFAULT_MORNING_PROMPT = """你是一位极其克制、专业、注重信息密�
 【输出格式规范】
 请严格仅输出一个合法 JSON 对象（不要输出 JSON 以外的解释文字）：
 {
-  "title": "12-22字中文刊头标题（提炼隔夜1-2条核心主线，克制凝练，禁用感叹号）",
+  "title": "早报|12-20字中文刊头标题（必须以“早报|”开头，提炼隔夜1-2条核心主线，克制凝练，禁用感叹号）",
   "lead": "1-2句总编导语（60-90字，概览本时段最重要的全局脉络）",
   "highlights": [
     {
@@ -99,6 +99,20 @@ def normalize_edition(raw: Optional[str], default: str = "evening") -> str:
     if s in ("evening", "pm", "night", "daily", "晚报"):
         return "evening"
     return default if default in ("morning", "evening") else "evening"
+
+
+def format_briefing_title(raw_title: str, edition: str, date_str: str = "") -> str:
+    """Normalize briefing title and ensure Morning edition always begins with `早报|` without duplication."""
+    ed = normalize_edition(edition)
+    meta = EDITION_META[ed]
+    title = (raw_title or "").strip()
+    if not title:
+        title = f"{date_str} {meta['full_label']}".strip() if date_str else meta["full_label"]
+    if ed == "morning":
+        # Strip any pre-existing morning prefix variants (e.g. 早报| / 早报｜ / 早报：) before prepending exact `早报|`
+        stripped = re.sub(r"^\s*早报\s*[|｜:：\-—·]\s*", "", title).strip()
+        return f"早报|{stripped or title}"
+    return title
 
 
 def default_prompt_for_edition(edition: str) -> str:
@@ -299,7 +313,7 @@ def render_briefing_email(
     edition = normalize_edition(briefing.get("edition"))
     meta = EDITION_META[edition]
     date_str = str(briefing.get("briefing_date") or "")
-    title = str(briefing.get("title") or f"{date_str} {meta['full_label']}").strip()
+    title = format_briefing_title(str(briefing.get("title") or ""), edition, date_str)
     lead = str(briefing.get("lead") or "").strip()
     content = str(briefing.get("content") or "").strip()
     highlights = briefing.get("highlights") or []
@@ -317,7 +331,11 @@ def render_briefing_email(
     other_label = EDITION_META[other_edition]["label"]
     unsub_other_url = f"{base_url}/api/v1/public/unsubscribe?{urlencode({'token': unsubscribe_token, 'scope': other_edition})}"
 
-    subject = f"[{site_title} {meta['label']}] {date_str} · {title}"
+    subject = (
+        f"[{site_title}] {date_str} · {title}"
+        if edition == "morning"
+        else f"[{site_title} {meta['label']}] {date_str} · {title}"
+    )
 
     # RFC 8058 One-Click Unsubscribe & Bulk Mailing Headers
     unsub_entries = [f"<{unsub_all_url}>"]

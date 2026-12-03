@@ -129,3 +129,186 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(140, 138, 128, 0.58);
 }
+
+/* ==================== Admin Console Dark Mode ==================== */
+.admin-shell[data-admin-theme='dark'] {
+  color-scheme: dark;
+  background-color: #0c1016 !important;
+  color: #e6edf6;
+}
+
+.admin-shell[data-admin-theme='dark'] .bg-\[\#f6f8fa\] {
+  background-color: #0c1016 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .bg-white,
+.admin-shell[data-admin-theme='dark'] .bg-white\/90 {
+  background-color: #141a22 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .bg-slate-50,
+.admin-shell[data-admin-theme='dark'] .bg-slate-50\/80,
+.admin-shell[data-admin-theme='dark'] .bg-slate-50\/90,
+.admin-shell[data-admin-theme='dark'] .bg-slate-50\/60,
+.admin-shell[data-admin-theme='dark'] .bg-slate-50\/50 {
+  background-color: #1a222d !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .bg-slate-100 {
+  background-color: #222b38 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .bg-slate-900 {
+  background-color: #233044 !important;
+  border-color: #344662 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .hover\:bg-slate-800:hover {
+  background-color: #2d3e57 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .hover\:bg-slate-50:hover,
+.admin-shell[data-admin-theme='dark'] .hover\:bg-slate-50\/60:hover,
+.admin-shell[data-admin-theme='dark'] .hover\:bg-slate-50\/50:hover {
+  background-color: #1e2734 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .hover\:bg-slate-100:hover {
+  background-color: #283344 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .border-slate-100,
+.admin-shell[data-admin-theme='dark'] .border-slate-200,
+.admin-shell[data-admin-theme='dark'] .border-slate-200\/80,
+.admin-shell[data-admin-theme='dark'] .border-slate-200\/90 {
+  border-color: #26303f !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .border-slate-300 {
+  border-color: #344256 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+.admin-shell[data-admin-theme='dark'] .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #232c3a !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .text-slate-900 {
+  color: #f0f4fa !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .text-slate-800 {
+  color: #dce4f0 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .text-slate-700 {
+  color: #c2cede !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .text-slate-600 {
+  color: #9ba9bd !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .text-slate-500 {
+  color: #8493a8 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .text-slate-400 {
+  color: #6b7a90 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .hover\:text-slate-900:hover,
+.admin-shell[data-admin-theme='dark'] .hover\:text-slate-800:hover {
+  color: #f0f4fa !important;
+}
+
+/* Tinted status surfaces & badges in dark mode */
+.admin-shell[data-admin-theme='dark'] .bg-sky-50,
+.admin-shell[data-admin-theme='dark'] .bg-sky-100 {
+  background-color: rgba(14, 165, 233, 0.14) !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .border-sky-200 {
+  border-color: rgba(56, 189, 248, 0.3) !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .text-sky-700,
+.admin-shell[data-admin-theme='dark'] .text-sky-800 {
+  color: #7dd3fc !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .bg-emerald-50,
+.admin-shell[data-admin-theme='dark'] .bg-emerald-100 {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .border-emerald-200 {
+  border-color: rgba(52, 211, 153, 0.3) !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .text-emerald-700,
+.admin-shell[data-admin-theme='dark'] .text-emerald-800 {
+  color: #6ee7b7 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .bg-amber-50,
+.admin-shell[data-admin-theme='dark'] .bg-amber-100 {
+  background-color: rgba(245, 158, 11, 0.15) !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .border-amber-200 {
+  border-color: rgba(251, 191, 36, 0.3) !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .text-amber-700,
+.admin-shell[data-admin-theme='dark'] .text-amber-800 {
+  color: #fcd34d !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .bg-rose-50,
+.admin-shell[data-admin-theme='dark'] .bg-rose-100 {
+  background-color: rgba(244, 63, 94, 0.14) !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .border-rose-200 {
+  border-color: rgba(251, 113, 133, 0.3) !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .text-rose-600,
+.admin-shell[data-admin-theme='dark'] .text-rose-700 {
+  color: #fda4af !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .bg-violet-50,
+.admin-shell[data-admin-theme='dark'] .bg-indigo-50 {
+  background-color: rgba(139, 92, 246, 0.15) !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .border-violet-200,
+.admin-shell[data-admin-theme='dark'] .border-indigo-200 {
+  border-color: rgba(167, 139, 250, 0.3) !important;
+}
+
+.admin-shell[data-admin-theme='dark'] .text-violet-700,
+.admin-shell[data-admin-theme='dark'] .text-indigo-700 {
+  color: #c4b5fd !important;
+}
+
+/* Native form inputs & selects in dark mode */
+.admin-shell[data-admin-theme='dark'] input:not([type='checkbox']):not([type='radio']),
+.admin-shell[data-admin-theme='dark'] select,
+.admin-shell[data-admin-theme='dark'] textarea {
+  background-color: #0e131a !important;
+  border-color: #303d4f !important;
+  color: #eef2f8 !important;
+}
+
+.admin-shell[data-admin-theme='dark'] input::placeholder,
+.admin-shell[data-admin-theme='dark'] textarea::placeholder {
+  color: #64748b !important;
+}
+
+.admin-shell[data-admin-theme='dark'] option {
+  background-color: #141a22;
+  color: #eef2f8;
+}

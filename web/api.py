@@ -85,6 +85,7 @@ from web.briefing import (
     compute_briefing_window,
     dispatch_briefing_emails,
     ensure_user_unsubscribe_token,
+    format_briefing_title,
     format_window_label,
     normalize_edition,
     render_unsubscribe_html,
@@ -3404,10 +3405,16 @@ def get_public_og_metadata(
             if row:
                 ed = normalize_edition(getattr(row, "edition", None))
                 ed_lbl = EDITION_META[ed]["label"]
+                formatted_title = format_briefing_title(row.title, ed, row.briefing_date)
                 desc_text = " ".join((row.lead or row.content or "").split())
                 excerpt = (desc_text[:156] + "…") if len(desc_text) > 156 else desc_text
+                og_title = (
+                    f"{formatted_title} · {site_title}"
+                    if ed == "morning"
+                    else f"[{ed_lbl}] {formatted_title} · {site_title}"
+                )
                 return {
-                    "title": f"[{ed_lbl}] {row.title} · {site_title}",
+                    "title": og_title,
                     "description": excerpt or site_subtitle,
                 }
             ed_lbl = EDITION_META[ed_filter]["full_label"] if ed_filter else "每日早晚报"
@@ -3690,7 +3697,7 @@ def _serialize_briefing(row: DailyBriefing) -> Dict[str, Any]:
         "window_start": w_start,
         "window_end": w_end,
         "window_label": format_window_label(w_start, w_end, edition, row.briefing_date),
-        "title": row.title,
+        "title": format_briefing_title(row.title, edition, row.briefing_date),
         "lead": row.lead or "",
         "content": row.content,
         "highlights": highlights,
@@ -3751,7 +3758,7 @@ def _build_heuristic_briefing(
         "window_start": w_info["window_start"],
         "window_end": w_info["window_end"],
         "window_label": w_info["window_label"],
-        "title": f"{date_str} {meta['full_label']}",
+        "title": format_briefing_title(f"{date_str} {meta['full_label']}", ed, date_str),
         "lead": lead,
         "content": "\n\n".join(sections) if sections else f"本时段（{w_info['window_label']}）暂无可汇总内容。",
         "highlights": highlights[:5],
@@ -3934,7 +3941,11 @@ async def generate_and_store_daily_briefing(
                 else (re.search(r"\{.*\}", raw, flags=re.S).group(0) if re.search(r"\{.*\}", raw, flags=re.S) else "")
             )
             parsed = json.loads(candidate) if candidate else {}
-            title = str(parsed.get("title") or f"{resolved_date} {meta['full_label']}").strip()
+            title = format_briefing_title(
+                str(parsed.get("title") or f"{resolved_date} {meta['full_label']}"),
+                resolved_edition,
+                resolved_date,
+            )
             lead = str(parsed.get("lead") or "").strip()
             if isinstance(parsed.get("highlights"), list):
                 highlights = [

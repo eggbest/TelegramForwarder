@@ -11,9 +11,12 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Moon,
   Plus,
   Shield,
   ShieldAlert,
+  Sun,
+  SunMoon,
   Users,
   X,
 } from 'lucide-react'
@@ -33,6 +36,7 @@ import { SettingsView } from './components/SettingsView'
 import { StandaloneArticlePage } from './components/StandaloneArticlePage'
 import { SystemView } from './components/SystemView'
 import type { AuthStatus, ChatItem, MetaData, OverviewData, RuleSummary } from './types'
+import { useAdminTheme } from './utils/useAdminTheme'
 
 type AppMode = 'front' | 'admin' | 'article'
 
@@ -90,6 +94,7 @@ export default function App() {
   const [articleId, setArticleId] = useState<string | null>(initialLoc.articleId)
 
   const [auth, setAuth] = useState<AuthStatus | null>(null)
+  const { adminThemePref, adminTheme, setAdminThemePref } = useAdminTheme()
   const [page, setPage] = useState<PageKey>('overview')
   const [auditFilter, setAuditFilter] = useState<string>('all')
   const [editingRuleId, setEditingRuleId] = useState<number | null>(null)
@@ -249,7 +254,10 @@ export default function App() {
   // ==================== ADMIN BACKEND CONSOLE ====================
   if (!auth) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-slate-500">
+      <div
+        className="admin-shell min-h-screen flex items-center justify-center bg-[#f6f8fa] text-sm text-slate-500"
+        data-admin-theme={adminTheme}
+      >
         正在连接管理后台...
       </div>
     )
@@ -257,7 +265,7 @@ export default function App() {
 
   if (!auth.authenticated) {
     return (
-      <>
+      <div className="admin-shell min-h-screen" data-admin-theme={adminTheme}>
         <AuthView
           initialized={auth.initialized}
           emailEnabled={Boolean(auth.email_enabled)}
@@ -266,13 +274,16 @@ export default function App() {
           onBackToFront={() => switchToFront('stream')}
         />
         {toastBanner}
-      </>
+      </div>
     )
   }
 
   if (!isAdmin) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#f6f8fa] px-4">
+      <div
+        className="admin-shell min-h-screen flex items-center justify-center bg-[#f6f8fa] px-4"
+        data-admin-theme={adminTheme}
+      >
         <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-sm p-8 text-center space-y-5">
           <div className="flex justify-center">
             <BrandLogo size={44} variant="admin" className="rounded-[12px]" />
@@ -377,8 +388,46 @@ export default function App() {
     setMobileMenuOpen(false)
   }
 
+  const adminThemeSwitcher = (
+    <div
+      className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 bg-slate-50 text-xs"
+      role="group"
+      aria-label="切换管理后台浅色与深色模式"
+    >
+      {(
+        [
+          ['auto', '自动', SunMoon],
+          ['light', '浅色', Sun],
+          ['dark', '黑夜', Moon],
+        ] as const
+      ).map(([pref, label, Icon]) => {
+        const active = adminThemePref === pref
+        return (
+          <button
+            key={pref}
+            type="button"
+            onClick={() => setAdminThemePref(pref)}
+            title={
+              pref === 'auto'
+                ? `自动日夜模式（当前：${adminTheme === 'dark' ? '黑夜' : '浅色'}）`
+                : `切换后台为${label}模式`
+            }
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium transition ${
+              active
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Icon className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">{label}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+
   return (
-    <div className="min-h-screen flex bg-[#f6f8fa]">
+    <div className="admin-shell min-h-screen flex bg-[#f6f8fa]" data-admin-theme={adminTheme}>
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:flex-col w-60 bg-white border-r border-slate-200 shrink-0 sticky top-0 h-screen">
         <div className="h-16 px-5 flex items-center gap-2.5 border-b border-slate-100">
@@ -474,6 +523,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5">
+            {adminThemeSwitcher}
             <button
               onClick={() => navigate('ai_providers')}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 transition"
@@ -527,6 +577,7 @@ export default function App() {
             <span className="text-sm font-bold text-slate-900">管理后台</span>
           </div>
           <div className="flex items-center gap-1.5">
+            {adminThemeSwitcher}
             <button
               onClick={() => switchToFront('stream')}
               className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium"
