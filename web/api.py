@@ -3404,17 +3404,11 @@ def get_public_og_metadata(
                 row = q.order_by(desc(DailyBriefing.briefing_date), desc(DailyBriefing.id)).first()
             if row:
                 ed = normalize_edition(getattr(row, "edition", None))
-                ed_lbl = EDITION_META[ed]["label"]
                 formatted_title = format_briefing_title(row.title, ed, row.briefing_date)
                 desc_text = " ".join((row.lead or row.content or "").split())
                 excerpt = (desc_text[:156] + "…") if len(desc_text) > 156 else desc_text
-                og_title = (
-                    f"{formatted_title} · {site_title}"
-                    if ed == "morning"
-                    else f"[{ed_lbl}] {formatted_title} · {site_title}"
-                )
                 return {
-                    "title": og_title,
+                    "title": f"{formatted_title} · {site_title}",
                     "description": excerpt or site_subtitle,
                 }
             ed_lbl = EDITION_META[ed_filter]["full_label"] if ed_filter else "每日早晚报"

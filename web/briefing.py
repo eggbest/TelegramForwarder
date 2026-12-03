@@ -77,7 +77,7 @@ DEFAULT_EVENING_PROMPT = """你是一位极其克制、专业、注重信息密�
 【输出格式规范】
 请严格仅输出一个合法 JSON 对象（不要输出 JSON 以外的解释文字）：
 {
-  "title": "12-22字中文刊头标题（提炼全天1-2条核心主线，克制凝练，禁用感叹号）",
+  "title": "晚报|12-20字中文刊头标题（必须以“晚报|”开头，提炼全天1-2条核心主线，克制凝练，禁用感叹号）",
   "lead": "1-2句总编导语（60-90字，总结今日最值得记住的趋势与焦点）",
   "highlights": [
     {
@@ -102,17 +102,16 @@ def normalize_edition(raw: Optional[str], default: str = "evening") -> str:
 
 
 def format_briefing_title(raw_title: str, edition: str, date_str: str = "") -> str:
-    """Normalize briefing title and ensure Morning edition always begins with `早报|` without duplication."""
+    """Normalize briefing title so Morning starts with `早报|` and Evening starts with `晚报|` without duplication."""
     ed = normalize_edition(edition)
     meta = EDITION_META[ed]
+    label = meta["label"]  # 早报 / 晚报
     title = (raw_title or "").strip()
     if not title:
         title = f"{date_str} {meta['full_label']}".strip() if date_str else meta["full_label"]
-    if ed == "morning":
-        # Strip any pre-existing morning prefix variants (e.g. 早报| / 早报｜ / 早报：) before prepending exact `早报|`
-        stripped = re.sub(r"^\s*早报\s*[|｜:：\-—·]\s*", "", title).strip()
-        return f"早报|{stripped or title}"
-    return title
+    # Strip any existing leading 早报| / 晚报| / 早报｜ / 晚报： variants before prepending exact `<label>|`
+    stripped = re.sub(r"^\s*(?:早报|晚报)\s*[|｜:：\-—·]\s*", "", title).strip()
+    return f"{label}|{stripped or title}"
 
 
 def default_prompt_for_edition(edition: str) -> str:
@@ -331,11 +330,7 @@ def render_briefing_email(
     other_label = EDITION_META[other_edition]["label"]
     unsub_other_url = f"{base_url}/api/v1/public/unsubscribe?{urlencode({'token': unsubscribe_token, 'scope': other_edition})}"
 
-    subject = (
-        f"[{site_title}] {date_str} · {title}"
-        if edition == "morning"
-        else f"[{site_title} {meta['label']}] {date_str} · {title}"
-    )
+    subject = f"[{site_title}] {date_str} · {title}"
 
     # RFC 8058 One-Click Unsubscribe & Bulk Mailing Headers
     unsub_entries = [f"<{unsub_all_url}>"]

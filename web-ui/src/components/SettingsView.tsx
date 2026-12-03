@@ -574,7 +574,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div>
               <h3 className="text-sm font-semibold text-slate-900">早报 / 晚报 AI 简报提示词管理</h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                自定义早报与晚报的 AI 写作风格、板块结构与输出规则；留空则自动使用内置专业提示词（早报标题自动保留「早报|」前缀）
+                自定义早报与晚报的 AI 写作风格、板块结构与输出规则；留空则自动使用内置专业提示词（标题自动保留「早报|」/「晚报|」前缀）
               </p>
             </div>
           </div>
