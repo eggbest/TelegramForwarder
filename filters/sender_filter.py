@@ -91,10 +91,12 @@ class SenderFilter(BaseFilter):
             wait_time = e.seconds
             logger.error(f'发送消息频率限制，需要等待 {wait_time} 秒')
             context.errors.append(f"发送消息频率限制，需要等待 {wait_time} 秒")
+            context.audit_status = "error"
             return False
         except Exception as e:
             logger.error(f'发送消息时出错: {str(e)}')
             context.errors.append(f"发送消息错误: {str(e)}")
+            context.audit_status = "error"
             return False
     
     async def _send_media_group(self, context, target_chat_id, parse_mode):
@@ -310,6 +312,7 @@ class SenderFilter(BaseFilter):
         if sent_msg:
             context.forwarded_messages = [sent_msg]
             context.final_sent_text = str(message_text)
+        logger.info(f'{"带预览的" if link_preview else "无预览的"}文本消息已发送')
 
     async def _archive_images_to_r2(self, context, file_paths):
         """Upload image attachments in `file_paths` to Cloudflare R2 and store CDN URLs on context."""
@@ -326,4 +329,3 @@ class SenderFilter(BaseFilter):
                     context.uploaded_media_urls.append(url)
             except Exception as exc:
                 logger.debug(f"上传媒体图片到 Cloudflare R2 跳过 ({fp}): {exc}")
-        logger.info(f'{"带预览的" if link_preview else "无预览的"}文本消息已发送') 

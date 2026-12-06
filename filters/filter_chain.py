@@ -44,6 +44,8 @@ def _infer_block_status(filter_name: str, context: MessageContext) -> str:
     if context.audit_status:
         return context.audit_status
     lowered = filter_name.lower()
+    if context.errors or "sender" in lowered:
+        return "error"
     if "keyword" in lowered:
         return "blocked_keyword"
     if "media" in lowered:
